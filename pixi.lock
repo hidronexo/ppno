@@ -120,6 +120,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zeromq-4.3.5-h3a581c9_12.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
       - pypi: ./
+      - pypi: ../hidronexo_runtime
       - pypi: git+https://github.com/hidronexo/entoolkit.git#d2404e6632db0f8b58f1ab1f912668cad044ab83
 packages:
 - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
@@ -1799,6 +1800,7 @@ packages:
   - numpy>=1.20.0
   - scipy>=1.7.0
   - entoolkit
+  - hidronexo-runtime@ git+https://github.com/hidronexo/hidronexo_runtime.git@v0.1.0
   - pygmo>=2.18.0 ; sys_platform != 'win32'
   - pytest>=8.0 ; extra == 'dev'
   requires_python: '>=3.8'
@@ -1806,3 +1808,7 @@ packages:
   name: entoolkit
   version: 2.2.0
   requires_python: '>=3.6'
+- pypi: ../hidronexo_runtime
+  name: hidronexo-runtime
+  version: 0.1.0
+  requires_python: '>=3.9'
