@@ -16,6 +16,7 @@ from typing import Any, Dict, List, NoReturn, Optional, Tuple, Union, cast
 
 import numpy as np
 import pygmo as pg
+from hidronexo_runtime import configure_logging, paths_for
 
 try:
     from entoolkit import toolkit as et
@@ -884,6 +885,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.problem_file is None:
         parser.print_help()
         sys.exit(0)
+
+    try:
+        runtime_paths = paths_for("ppno").ensure()
+        configure_logging("ppno", runtime_paths.logs)
+    except OSError as exc:
+        logger.warning("Persistent logging is unavailable: %s", exc)
 
     logger.info("=" * 80)
     logger.info(" PRESSURIZED PIPE NETWORK OPTIMIZER ")

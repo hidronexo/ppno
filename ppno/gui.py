@@ -6,7 +6,6 @@ import hashlib
 import logging
 import os
 import queue
-import tempfile
 import threading
 import tkinter as tk
 from functools import partial
@@ -14,6 +13,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, cast
+
+from hidronexo_runtime import atomic_write_text, configure_logging, paths_for
 
 from .ppno import Optimization
 from .section_parser import SectionParser
@@ -52,19 +53,7 @@ def read_text(path: Path) -> str:
 
 def save_text(path: Path, text: str) -> None:
     """Atomically replace a UTF-8 text document."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary: Optional[Path] = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(text)
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write_text(Path(path), text)
 
 
 def _data_lines(values: Iterable[Sequence[object]]) -> List[str]:
@@ -938,6 +927,11 @@ class ProjectEditor:
 
 def main() -> None:
     """Start the native PPNO GUI in the active Python/Conda environment."""
+    try:
+        runtime_paths = paths_for("ppno").ensure()
+        configure_logging("ppno", runtime_paths.logs)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Persistent logging is unavailable: %s", exc)
     root = tk.Tk()
     ProjectEditor(root)
     root.mainloop()

@@ -8,6 +8,7 @@ build/
 
 # Testing
 .pytest_cache/
+.pytest-runtime/
 .coverage
 *.rpt
 *_result_*.scn
