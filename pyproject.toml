@@ -52,15 +52,21 @@ python = ">=3.11,<3.14"
 numpy = ">=1.20"
 scipy = ">=1.7"
 pygmo = ">=2.18"
+
+[tool.pixi.feature.dev.dependencies]
 pytest = "*"
 ruff = "*"
 mypy = "*"
 commitizen = "*"
 
+[tool.pixi.environments]
+default = { features = [], solve-group = "default" }
+dev = { features = ["dev"], solve-group = "default" }
+
 [tool.pixi.pypi-dependencies]
 ppno = { path = ".", editable = true }
 entoolkit = { git = "https://github.com/hidronexo/entoolkit.git" }
-hidronexo-runtime = { path = "../hidronexo_runtime", editable = true }
+hidronexo-runtime = { git = "https://github.com/hidronexo/hidronexo_runtime.git", rev = "v0.1.0" }
 
 [tool.pixi.tasks]
 gui = "python -m ppno.gui"
