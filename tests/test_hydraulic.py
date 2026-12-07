@@ -136,3 +136,15 @@ def test_incremental_update_matches_full_update(examples):
         with HydraulicModel(project) as model:
             fresh.append(model.evaluate(x, deficits=True).max_deficit)
     assert incremental == fresh
+
+
+def test_cost_bounds_use_extreme_prices_not_extreme_diameters(small_project):
+    with open_model(small_project) as model:
+        # Non-monotonic catalog: the largest diameter is not the dearest one
+        # and the smallest is not the cheapest one.
+        model.prices[:, :6] = [50.0, 10.0, 80.0, 20.0, 90.0, 30.0]
+        low, high = model.cost_bounds()
+        length = float(model.lengths.sum())
+        assert low == pytest.approx(10.0 * length)
+        assert high == pytest.approx(90.0 * length)
+        assert low < model.cost(model.lbound) and high > model.cost(model.ubound)

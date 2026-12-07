@@ -121,7 +121,7 @@ class Evaluator:
             self._last_progress = now
             self._notify("progress", stage=self.stage, algorithm=self.algorithm,
                          evaluations=self.simulations, stage_evaluations=self.stage_simulations,
-                         elapsed_s=now - self.stage_start,
+                         stage_elapsed_s=round(now - self.stage_start, 3),
                          best_cost=None if self.best_x is None else self.best_cost)
         return evaluation
 

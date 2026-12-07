@@ -15,7 +15,7 @@ import logging
 import math
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -216,6 +216,18 @@ class HydraulicModel:
         """Investment cost: sum of pipe length times unit price."""
         indexes = self.as_indexes(x)
         return float(np.dot(self.lengths, self.prices[self._rows, indexes]))
+
+    def cost_bounds(self) -> Tuple[float, float]:
+        """Cheapest and dearest possible investment: each pipe at its lowest
+        and highest catalog price. Economic bounds only; neither design is
+        necessarily feasible, and with non-monotonic prices neither is the
+        smallest or largest diameter design."""
+        low = high = 0.0
+        for row, top in enumerate(self.ubound):
+            prices = [float(price) for price in self.prices[row, : int(top) + 1]]
+            low += float(self.lengths[row]) * min(prices)
+            high += float(self.lengths[row]) * max(prices)
+        return low, high
 
     def apply(self, x: ArrayLike) -> np.ndarray:
         """Write diameters and roughness of ``x`` into EPANET.

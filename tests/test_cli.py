@@ -96,6 +96,13 @@ def test_solve_subprocess_events_and_results(examples, tmp_path):
     assert sum(row["cost"] for row in doc["solution"]["pipes"]) == pytest.approx(doc["solution"]["cost"])
     assert [a["algorithm"] for a in doc["attempts"]] == ["UH", "NSGA2", "FLS-H"]
     assert doc["algorithms"]["NSGA2"]["attempts"] == 1
+    # One clock: elapsed_s is total run time in every event and never decreases.
+    clock = [e["elapsed_s"] for e in events]
+    assert clock == sorted(clock)
+    progress = [e for e in events if e["type"] == "progress"]
+    assert all(0 <= e["stage_elapsed_s"] <= e["elapsed_s"] for e in progress)
+    assert len({e["stage"] for e in events if e["type"] == "stage_started"}) >= 2
+    assert 0 < doc["optimization_s"] <= doc["elapsed_s"] <= events[-1]["elapsed_s"]
 
 
 def test_solve_infeasible_exit_code(small_project, tmp_path):
@@ -273,3 +280,13 @@ def test_input_changed_while_reading_aborts(small_project, tmp_path, monkeypatch
     doc = strict_load(out)
     changed = [d for d in doc["diagnostics"] if d["code"] == "input_changed"]
     assert changed and changed[0]["file"] == str(catalog.resolve())
+
+
+def test_event_data_cannot_override_the_envelope():
+    import io
+    stream = io.StringIO()
+    writer = cli.EventWriter(stream, "run-1")
+    writer("progress", elapsed_s=-5.0, run_id="other", stage_elapsed_s=1.5)
+    event = json.loads(stream.getvalue())
+    assert event["run_id"] == "run-1" and event["elapsed_s"] >= 0
+    assert event["stage_elapsed_s"] == 1.5

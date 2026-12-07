@@ -1,8 +1,11 @@
 # PPNO - Pressurized Pipe Network Optimizer
 
 PPNO optimizes pressurized water distribution networks. It uses EPANET as the
-hydraulic simulator and searches for the cheapest pipe diameter assignment that
+hydraulic simulator and searches for a low-cost pipe diameter assignment that
 satisfies minimum pressure constraints.
+
+The heuristics do not prove global optimality. A run that finds no feasible
+design does not prove that the mathematical problem is infeasible.
 
 PPNO has two parts:
 
@@ -26,8 +29,8 @@ The optimizer is built around a two-stage workflow:
 - Mandatory Unit Headloss heuristic for fast feasible design.
 - FLS-H local refinement with an evaluation cache.
 - Optional Stage 2 global search with SciPy and PyGMO algorithms.
-- Validation with file, section and line for every problem, and SHA-256
-  fingerprints so a stale validation is never used to solve.
+- Validation with file, section and line when available, and SHA-256
+  fingerprints to detect changes since a previous validation.
 - JSON Lines progress events and cooperative cancellation.
 - `.scn` scenario files for Stage 2 algorithms.
 - Multi-encoding `.pno` files: UTF-8, UTF-16 (with BOM), CP1252, then Latin-1.
@@ -83,11 +86,26 @@ Global options: `--log-level debug|info|warning|error`, `--version`.
 
 * `--seed` makes NumPy, SciPy and PyGMO runs reproducible; results of
   time-limited metaheuristics still depend on machine speed.
-* `--max-time` is the time limit per metaheuristic attempt (default 120 s),
-  `--retries` the attempts per metaheuristic (default 3).
-* `solve` always re-reads and re-validates every input. `--validation` adds a
-  check that the previous validation matches the current inputs; a mismatch
-  ends with exit code 3 and a `validation_mismatch` diagnostic.
+* `--max-time` is the time budget per metaheuristic attempt (default 120 s),
+  covering initialization and search. It is checked before every hydraulic
+  evaluation and before every PyGMO evolution batch, so an attempt can overrun
+  it by the hydraulic simulation or native call in progress; it is not a hard
+  wall-clock limit. On expiry the attempt keeps the best design it found.
+* `--retries` is the number of attempts per metaheuristic (default 3) while it
+  keeps improving. A solver configuration or internal error ends that
+  algorithm at once, without retries; its best design so far is still kept
+  and the error is recorded in the attempt.
+* Pipes whose group has a single alternative are fixed: metaheuristics search
+  only the free pipes. If every pipe is fixed the design is evaluated once.
+* `solve` re-validates every input. Each file is read once into memory: the
+  SHA-256 fingerprints, the validation and the optimization all use those
+  same bytes, and EPANET opens a private working copy of the INP. A file that
+  changes while it is being read is reported as `input_changed`.
+  `--validation` adds a check that a previous validation matches the current
+  inputs; a malformed or mismatching document ends with exit code 3 and a
+  `validation_mismatch` (or `validation_unreadable`) diagnostic.
+* `--output` removes any existing results file at that path when the run
+  starts, so a file left there always belongs to the run that wrote it.
 * `--export-scn DIR` writes `<inp>_result_<ALG>.scn` (`[DIAMETERS]` and
   `[ROUGHNESS]`) with the best design of each metaheuristic.
 
@@ -358,16 +376,26 @@ Inside an installed environment use `ppno-ui [project.pno]` or
 Every run is stored next to the project in `<project>_runs/<date-time>/`:
 `validation.json`, `results.json` and the `.scn` files.
 
+Each validation and each calculation creates its own new folder, so repeating
+Optimize never overwrites an earlier run. The GUI only shows results whose
+`run_id`, contract version, status and exit code match the process it
+started; if a run fails, is cancelled without a design or writes no valid
+document, the editor says so and earlier results are not shown as current.
+Open and Save As change the active project only after the files have been
+read or written successfully.
+
 ## Engine Contract
 
-All contracts are version `1.0`; consumers must reject documents whose major
-version differs.
+All contracts are version `1.1`; consumers must reject documents whose major
+version differs. Version 1.1 adds `optimization_s` to the results,
+`stage_elapsed_s` to progress events, makes `elapsed_s` the total run time
+everywhere and computes `min_cost`/`max_cost` from catalog prices.
 
 ### Validation document (`ppno.validation`)
 
 ```json
 {
-  "contract": "ppno.validation", "contract_version": "1.0", "engine_version": "0.5.1",
+  "contract": "ppno.validation", "contract_version": "1.1", "engine_version": "0.5.1",
   "created_at": "2026-12-07T13:07:28+00:00", "status": "valid",
   "project": {"path": "…/example_2.pno", "name": "first [TITLE] line or file stem", "title": "…"},
   "inputs": {"project": {"path": "…", "sha256": "…"}, "catalog": {…}, "inp": {…}},
@@ -385,13 +413,26 @@ values, duplicates, catalog order, algorithm availability and coherence with
 EPANET (pipes exist and are pipes with positive length, nodes exist). It does
 not prove that a feasible design exists. Issues omit fields that do not apply.
 
+`min_cost` and `max_cost` are economic bounds: every pipe at the lowest, or
+highest, unit price among its alternatives. They hold for non-monotonic
+catalogs but say nothing about hydraulic feasibility.
+
+Diagnostic codes besides the data checks: `file_unreadable` (an input cannot
+be read), `input_changed` (an input changed while it was read), `work_copy`
+(the INP working copy cannot be created), `epanet_open`,
+`algorithm_unavailable`, `validation_unreadable` and `validation_mismatch`
+(the `--validation` document is unreadable, malformed or does not match),
+`engine_error` (unexpected failure) and `export_failed` (warning: a `.scn`
+file could not be written; the result is kept).
+
 ### Results document (`ppno.results`)
 
 ```json
 {
-  "contract": "ppno.results", "contract_version": "1.0", "engine_version": "0.5.1",
+  "contract": "ppno.results", "contract_version": "1.1", "engine_version": "0.5.1",
   "run_id": "9e76…", "status": "success", "exit_code": 0,
-  "started_at": "…", "finished_at": "…", "elapsed_s": 31.0, "simulations": 110902,
+  "started_at": "…", "finished_at": "…", "elapsed_s": 31.4, "optimization_s": 31.0,
+  "simulations": 110902,
   "project": {…}, "inputs": {…}, "configuration_sha256": "…", "configuration": {…},
   "message": "",
   "solution": {"cost": 7765065.2, "best_algorithm": "NSGA2", "indexes": [5, 5, …],
@@ -410,6 +451,9 @@ not prove that a feasible design exists. Issues omit fields that do not apply.
 ```
 
 `status` is `success`, `infeasible`, `cancelled`, `invalid` or `error`.
+`elapsed_s` is the total run time (validation, optimization and exports, on
+the same clock as the events); `optimization_s` is the optimizer alone, or
+`null` if it did not run.
 `solution` and `verification` are `null` when there is no verified design; a
 cancelled run includes the best verified design found before cancellation.
 Numbers are JSON numbers; non-finite values are written as `null`. Deficits
@@ -423,13 +467,14 @@ results cannot be written the engine logs the error on stderr, emits
 ### Progress events (`ppno.events`, JSON Lines on stdout)
 
 Every event has `contract`, `contract_version`, `run_id`, `type`, `time` (UTC)
-and `elapsed_s` (since the engine started).
+and `elapsed_s`, the seconds since the run started. It is one clock for all
+events and never decreases; event data cannot override these fields.
 
 | `type`           | Extra fields |
 |------------------|--------------|
 | `started`        | `project`, `output`, `engine_version` |
 | `stage_started`  | `stage` (`heuristic`, `global`, `refinement`), `algorithm`, `attempt` |
-| `progress`       | `stage`, `algorithm`, `evaluations` (total), `stage_evaluations`, `elapsed_s`, `best_cost` (or `null`) |
+| `progress`       | `stage`, `algorithm`, `evaluations` (total), `stage_evaluations`, `stage_elapsed_s`, `best_cost` (or `null`) |
 | `improvement`    | `stage`, `algorithm`, `cost`, `evaluations` |
 | `stage_finished` | `stage`, `algorithm`, `attempt`, `success`, `time_s`, `simulations`, `cost` |
 | `finished`       | `status`, `exit_code`, `output`, `cost` (or `message` on write failure) |
@@ -446,9 +491,11 @@ results file and not rely only on the last event.
 cooperative stop. The engine checks the request before every hydraulic
 evaluation, so the latency is one simulation plus, for PyGMO, the time to
 unwind the current `evolve` call (measured below 0.1 s on the examples).
-Ctrl+C in a terminal is handled the same way. EPANET is always closed.
+Ctrl+C returns cancellation status, but may discard a provisional design;
+stdin cancellation is the path that preserves and re-verifies the best design.
+Normal and cooperative exits close EPANET.
 The GUI asks for cancellation and kills the process if it has not ended
-after 15 seconds.
+after 15 seconds. Forced termination cannot guarantee a final JSON document.
 
 ### Hydraulic evaluation rules
 
@@ -491,17 +538,12 @@ Tkinter or configures logging at import time; `cli.py` configures logging.
   imported, so the engine needs a writable working directory. The GUI runs it
   from the project folder.
 * Time-limited metaheuristics are not reproducible across machines even with
-  `--seed`, because the number of evaluations depends on speed. Stage 1 is
-  deterministic.
+  `--seed`, because the number of evaluations depends on speed. Stage 1 includes
+  stochastic FLS-H refinement; use a fixed seed and the same environment for
+  reproducible comparisons.
 
-## License and Citation
+## License
 
 Apache License 2.0
 
-If you use PPNO in research:
-
-```text
-García Martínez, A. (2019-2026).
-PPNO: Pressurized Pipe Network Optimizer
-https://github.com/andresgciamtez/ppno
-```
+Maintained by HIDRONEXO: https://github.com/hidronexo/ppno.

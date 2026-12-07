@@ -36,7 +36,7 @@ from .solvers import SolverSettings
 
 logger = logging.getLogger("ppno.cli")
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 VALIDATION_CONTRACT = "ppno.validation"
 RESULTS_CONTRACT = "ppno.results"
 EVENT_CONTRACT = "ppno.events"
@@ -128,6 +128,7 @@ class EventWriter:
     def __call__(self, kind: str, **data: Any) -> None:
         if self.stream is None:
             return
+        # The envelope wins over event data: elapsed_s is always total run time.
         event = {
             "contract": EVENT_CONTRACT,
             "contract_version": CONTRACT_VERSION,
@@ -135,8 +136,8 @@ class EventWriter:
             "type": kind,
             "time": utc_now(),
             "elapsed_s": round(perf_counter() - self.start, 3),
-            **data,
         }
+        event.update((key, value) for key, value in data.items() if key not in event)
         with self.lock:
             self.stream.write(dumps(event, indent=None) + "\n")
             self.stream.flush()
@@ -240,6 +241,7 @@ def validate_project(path: Path, settings: OptimizerSettings,
                 issues.extend(model.issues)
                 if model.valid:
                     sizes = model.ubound.astype(float) + 1
+                    min_cost, max_cost = model.cost_bounds()
                     summary = {
                         "pipes": model.dimension,
                         "nodes": len(project.pressures),
@@ -247,8 +249,8 @@ def validate_project(path: Path, settings: OptimizerSettings,
                         "catalog_entries": sum(len(v) for v in project.catalog.values()),
                         "algorithms": project.algorithms,
                         "search_space_log10": float(np.log10(sizes).sum()),
-                        "min_cost": model.cost(model.lbound),
-                        "max_cost": model.cost(model.ubound),
+                        "min_cost": min_cost,
+                        "max_cost": max_cost,
                     }
         except HydraulicError as exc:
             issues.append(Issue("error", "epanet_open", str(exc), str(project.inp_path), "INP"))
@@ -353,7 +355,8 @@ def results_document(run_id: str, started: str, validation: Dict[str, Any], stat
         "exit_code": EXIT_CODES[status],
         "started_at": started,
         "finished_at": utc_now(),
-        "elapsed_s": result.elapsed_s if result else None,
+        "elapsed_s": None,  # total run time, set when the document is written
+        "optimization_s": result.elapsed_s if result else None,
         "simulations": result.simulations if result else 0,
         "project": validation["project"],
         "inputs": validation["inputs"],
@@ -424,6 +427,8 @@ def _solve(args: argparse.Namespace, workdir: Path) -> int:
 
     def finish(document: Dict[str, Any]) -> int:
         code = int(document["exit_code"])
+        # Same clock as the events: validation, optimization and exports.
+        document["elapsed_s"] = round(perf_counter() - events.start, 3)
         if output is not None:
             try:
                 write_json(output, document)
