@@ -1,3 +1,23 @@
+## v0.5.2 (2026-12-07)
+
+### BREAKING CHANGE
+
+- the `ppno_gui` package and the `ppno-gui` command are
+now `ppno_ui` and `ppno-ui`.
+
+### Fix
+
+- **gui**: keep a validation that is edited mid-run from being used
+- report true cost bounds and one clock for run timing
+- **gui**: make open, save as and engine start transactional
+- **solvers**: search only free variables within one time budget
+- read every input once and validate contract documents
+- **gui**: show only the results produced by the current run
+
+### Refactor
+
+- rename the desktop interface package to ppno_ui
+
 ## v0.5.1 (2026-12-07)
 
 ### Feat
