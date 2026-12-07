@@ -471,6 +471,7 @@ class ProjectEditor:
         self.source = TEMPLATE
         self.dirty = False
         self.validation_path: Optional[Path] = None
+        self._pending_validation: Optional[Path] = None
         self.validated_fingerprint: Optional[str] = None
         self.engine: Optional[EngineProcess] = None
         self.engine_mode: Optional[str] = None
@@ -1042,11 +1043,13 @@ class ProjectEditor:
         except OSError as exc:
             messagebox.showerror("No se pudo preparar la validación", str(exc))
             return
-        self.validation_path = self.run_dir / "validation.json"
+        # The editor's validation_path is set only once this validation succeeds:
+        # an edit made meanwhile invalidates the editor, not the running process.
+        self._pending_validation = self.run_dir / "validation.json"
         self._fingerprint_before = self._fingerprint()
         self.status.set("Validando con el motor PPNO…")
         self._clear_log()
-        self._start_engine("validate", ["validate", str(self.path), "--output", str(self.validation_path)])
+        self._start_engine("validate", ["validate", str(self.path), "--output", str(self._pending_validation)])
 
     def optimize(self) -> None:
         if self.busy or self.path is None or self.validation_path is None:
@@ -1148,8 +1151,8 @@ class ProjectEditor:
 
     def _validation_finished(self, exit_code: int) -> None:
         try:
-            assert self.validation_path is not None
-            document = load_json(self.validation_path)
+            assert self._pending_validation is not None
+            document = load_json(self._pending_validation)
             if document.get("contract") != VALIDATION_CONTRACT:
                 raise ValueError("El archivo no es un documento de validación de PPNO.")
             if (document.get("status") == "valid") != (exit_code == 0):
@@ -1169,10 +1172,13 @@ class ProjectEditor:
             text = "\n".join(format_issue(issue) for issue in issues[:30]) or f"Código de salida {exit_code}"
             messagebox.showerror("Validación fallida", text)
             return
-        if self._fingerprint() != self._fingerprint_before:
+        if self.dirty or self._fingerprint() != self._fingerprint_before:
             self.invalidate()
-            messagebox.showwarning("Validación caducada", "Los archivos cambiaron durante la validación.")
+            messagebox.showwarning(
+                "Validación caducada", "El proyecto o sus archivos cambiaron durante la validación. Valide de nuevo."
+            )
             return
+        self.validation_path = self._pending_validation
         self.validated_fingerprint = self._fingerprint_before
         self._show_results_mode()
         self.run_button.configure(state="normal")

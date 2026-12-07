@@ -443,3 +443,13 @@ def test_engine_start_failure_restores_the_editor(editor, examples, monkeypatch)
     assert editor.validated_fingerprint is None
     editor.validate()
     assert not editor.busy and editor.messages[-1][1] == "No se pudo iniciar el motor"
+
+
+def test_edit_during_validation_leaves_the_project_unvalidated(editor, small_project):
+    assert editor.load(small_project)
+    editor.validate()
+    editor.mark_dirty()  # the user edits while the engine validates
+    wait_engine(editor)
+    assert editor.messages[-1][:2] == ("showwarning", "Validación caducada"), editor.messages
+    assert editor.validation_path is None and editor.validated_fingerprint is None
+    assert str(editor.run_button.cget("state")) == "disabled"
