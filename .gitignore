@@ -17,3 +17,7 @@ build/
 entoolkit.log
 go.bat
 example_*.txt
+
+# Local AI assistant instructions
+AGENTS.md
+CLAUDE.md
