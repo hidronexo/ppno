@@ -36,8 +36,9 @@ def test_read_text_handles_bom_utf16_and_cp1252(tmp_path, data):
 
 def test_tokenize_and_sections():
     assert tokenize("a, b\tc  d") == ("a", "b", "c", "d")
-    sections, orphans = parse_sections("x\n[A]\n1 ; c\n\n[b]\n2\n[END]\n[C]\n3\n")
-    assert sections == {"A": [(3, "1")], "B": [(6, "2")]}
+    sections, orphans = parse_sections("x\n[A]\n1 ; c\n\n[b]\n2\n[TITLE]\nCase; 2\n\n[C]\n3\n[END]\n[D]\n4\n")
+    assert sections == {"A": [(3, "1")], "B": [(6, "2")], "TITLE": [(8, "Case; 2")], "C": [(11, "3")],
+                        "END": []}
     assert orphans == [(1, "x")]
 
 
@@ -115,14 +116,16 @@ def test_project_errors_are_structured(small_project):
     assert ("orphan_line", 1) in found
     assert ("multiple_files", 6) in found
     assert ("unknown_algorithm", 8) in found
-    assert ("unknown_option", 9) in found
+    assert ("obsolete_option", 8) in found
+    assert ("unknown_algorithm", 9) in found
     assert ("duplicate_pipe", 16) in found
     assert ("unknown_group", 17) in found
     assert ("pipe_syntax", 18) in found
     assert ("pressure_number", 20) in found
     assert ("pressure_number", 21) in found
     assert ("duplicate_node", 23) in found
-    assert {"project_application", "project_name"} <= {i.code for i in issues}
+    obsolete = {i.section for i in issues if i.code == "obsolete_section"}
+    assert obsolete == {"PROJECT", "END"}
     assert any(i.code == "unknown_section" and i.severity == "warning" for i in issues)
 
 
@@ -136,7 +139,25 @@ def test_missing_files_and_suffixes(small_project, tmp_path):
 
 
 def test_empty_sections(small_project):
-    write(small_project, "[PROJECT]\napplication = ppno\nname = x\n[INP]\nHAN.inp\n"
+    write(small_project, "[TITLE]\nx\n[INP]\nHAN.inp\n"
                          "[PIPE_CATALOG]\npipes.pnc\n[PIPES]\n[PRESSURES]\n")
     found = codes(load_project(small_project)[1])
     assert found.count("missing_section") == 2
+
+
+def test_title_and_plain_algorithm_list(small_project):
+    text = small_project.read_text(encoding="utf-8").replace(
+        "[TITLE]\nSmall case\n", "[TITLE]\nSmall case; Hanoi\nDesign data: 30 m minimum\n")
+    write(small_project, text + "\n[OPTIONS]\nnsga2 DE\nDE\n")
+    project, issues = load_project(small_project, ALGORITHMS)
+    assert project is not None and not codes(issues)
+    assert project.name == "Small case; Hanoi"
+    assert project.title == "Small case; Hanoi\nDesign data: 30 m minimum"
+    assert project.algorithms == ["NSGA2", "DE"]
+
+
+def test_title_is_optional(small_project):
+    write(small_project, small_project.read_text(encoding="utf-8").replace("[TITLE]\nSmall case\n", ""))
+    project, issues = load_project(small_project, ALGORITHMS)
+    assert project is not None and not codes(issues)
+    assert project.name == "case" and project.title == ""

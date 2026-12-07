@@ -43,7 +43,7 @@ def test_validate_invalid_project_reports_locations(small_project, tmp_path):
     assert doc["status"] == "invalid"
     issue = doc["issues"][0]
     assert issue == {"severity": "error", "code": "pipe_not_found", "file": str(small_project.resolve()),
-                     "section": "PIPES", "line": 14, "entity": "999",
+                     "section": "PIPES", "line": 13, "entity": "999",
                      "message": "Pipe '999' not found in the EPANET model"}
 
 

@@ -29,7 +29,7 @@ Tkinter or configures logging at import time; `cli.py` configures logging.
 
 | File   | Content |
 |--------|---------|
-| `.pno` | `[PROJECT]` (`application = ppno`, `name = …`), `[INP]`, optional `[OPTIONS]` (`Algorithm DE DA NSGA2 MOEAD MACO PSO`), `[PIPE_CATALOG]`, `[PIPES]` (`PIPE_ID GROUP`), `[PRESSURES]` (`NODE_ID MIN_PRESSURE`), `[END]` |
+| `.pno` | optional `[TITLE]` (free text; the first line names the problem), `[INP]`, optional `[OPTIONS]` (algorithm list, e.g. `NSGA2 DE`), `[PIPE_CATALOG]`, `[PIPES]` (`PIPE_ID GROUP`), `[PRESSURES]` (`NODE_ID MIN_PRESSURE`). No end marker; obsolete `[PROJECT]`, `[END]` and the `Algorithm` keyword give warnings. |
 | `.pnc` | One alternative per line: `GROUP DIAMETER ROUGHNESS PRICE` (exactly four columns) |
 | `.inp` | EPANET model |
 
@@ -83,7 +83,7 @@ Logs go to stderr (and to the persistent `ppno` log when available). With
 {
   "contract": "ppno.validation", "contract_version": "1.0", "engine_version": "0.4.1",
   "created_at": "2026-12-07T13:07:28+00:00", "status": "valid",
-  "project": {"path": "…/example_2.pno", "name": "…"},
+  "project": {"path": "…/example_2.pno", "name": "first [TITLE] line or file stem", "title": "…"},
   "inputs": {"project": {"path": "…", "sha256": "…"}, "catalog": {…}, "inp": {…}},
   "configuration_sha256": "…",
   "configuration": {"algorithms": ["NSGA2"], "settings": {…}},

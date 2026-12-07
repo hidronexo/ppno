@@ -1,6 +1,5 @@
-[PROJECT]
-application = ppno
-name = Optimization of the New York Network (Murphy, Simpson & Dandy, 1993)
+[TITLE]
+Optimization of the New York Network (Murphy, Simpson & Dandy, 1993)
 
 [INP]
 ; EPANET .inp model file. Relative paths may be written from the current
@@ -8,8 +7,8 @@ name = Optimization of the New York Network (Murphy, Simpson & Dandy, 1993)
 NYT.inp
 
 [OPTIONS]
-; Optional section. If Algorithm is omitted, PPNO only runs the mandatory
-; Unit Headloss heuristic and FLS-H local refinement.
+; Optional list of Stage 2 algorithms. If it is empty, PPNO only runs the
+; mandatory Unit Headloss heuristic and FLS-H local refinement.
 ; Available algorithms: DE DA NSGA2 MOEAD MACO PSO
 
 [PIPE_CATALOG]
@@ -64,5 +63,3 @@ example_2.pnc
 18    110.546
 19    110.546
 20    110.546
-
-[END]

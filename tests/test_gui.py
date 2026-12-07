@@ -51,29 +51,49 @@ keep this
 [AFTER]
 untouched 1
 """
-    rendered = render_project(source, "network.inp", "pipes.pnc", ["DA", "PSO"],
+    rendered = render_project(source, "Case B\nData; 30 m", "network.inp", "pipes.pnc", ["DA", "PSO"],
                               [("P1", "PVC")], [("J1", "25.0")])
-    assert "; heading" in rendered and "name = Test project" in rendered
+    assert rendered.startswith("; heading\n[TITLE]\nCase B\nData; 30 m\n\n")
+    assert "Case A" not in rendered
+    assert "[PROJECT]" not in rendered and "name = Test project" not in rendered
+    assert "[END]" not in rendered
     assert "; retained note" in rendered
-    assert "Algorithm DA PSO" in rendered
+    assert "[OPTIONS]\nDA PSO\n" in rendered and "Algorithm" not in rendered
     assert "[EXTRA]\nkeep this" in rendered
     assert "[PIPE_CATALOG]\npipes.pnc" in rendered
     assert "[PIPES]\nP1    PVC" in rendered
     assert "[PRESSURES]\nJ1    25.0" in rendered
     assert "old.inp" not in rendered
-    assert rendered.endswith("[END]\n; trailer\n[AFTER]\nuntouched 1\n")
+    # Text after the obsolete [END] survives as comments.
+    assert rendered.endswith("; trailer\n; [AFTER]\n; untouched 1\n")
+
+
+def test_render_adds_title_first_and_migrates_project_name(tmp_path):
+    old = tmp_path / "old.pno"
+    old.write_text("[PROJECT]\napplication = ppno\nname = Legacy case\n[INP]\na.inp\n[END]\n",
+                   encoding="utf-8")
+    payload = project_payload(old)
+    assert payload["title"] == "Legacy case"
+    rendered = render_project(payload["source"], payload["title"], "a.inp", "b.pnc", [], [], [])
+    assert rendered.startswith("[TITLE]\nLegacy case\n\n[INP]\na.inp\n")
+    assert "[OPTIONS]" in rendered and "[PIPE_CATALOG]\nb.pnc" in rendered
 
 
 def test_render_roundtrip_keeps_example_information(examples):
     path = examples / "example_3.pno"
     payload = project_payload(path)
-    rendered = render_project(payload["source"], portable_reference(payload["inp"], path),
+    rendered = render_project(payload["source"], payload["title"], portable_reference(payload["inp"], path),
                               portable_reference(payload["catalog"], path), payload["algorithms"],
                               payload["pipes"], payload["pressures"])
     target = path.with_name("copy.pno")
     target.write_text(rendered, encoding="utf-8")
     reread = project_payload(target)
-    for key in ("algorithms", "pipes", "pressures", "inp", "catalog"):
+    def headers(text):
+        return [line.strip() for line in text.splitlines() if line.startswith("[")]
+
+    assert headers(rendered) == headers(payload["source"])  # same sections, same order
+    assert rendered.startswith("[TITLE]\nOptimization of the Balerma Irrigation Network\n")
+    for key in ("title", "algorithms", "pipes", "pressures", "inp", "catalog"):
         assert reread[key] == payload[key]
     original_comments = [line for line in payload["source"].splitlines() if line.startswith(";")]
     assert original_comments == [line for line in rendered.splitlines() if line.startswith(";")]
@@ -99,14 +119,15 @@ def test_catalog_rows_and_project_payload(tmp_path):
     catalog = tmp_path / "pipes.pnc"
     catalog.write_bytes("﻿; comentario\nPVC 100 120 10.5\nPVC 150 120 15.0\n".encode("utf-8"))
     project = tmp_path / "problem.pno"
-    project.write_text("[PROJECT]\napplication = ppno\nname = Test project\n\n[INP]\nnetwork.inp\n"
-                       "[OPTIONS]\nAlgorithms DE, PSO\n[PIPE_CATALOG]\npipes.pnc\n[PIPES]\nP1 PVC\n"
-                       "[PRESSURES]\nJ1 30\n[END]\n", encoding="utf-8")
+    project.write_text("[TITLE]\nTest project\nSecond line; with semicolon\n\n[INP]\nnetwork.inp\n"
+                       "[OPTIONS]\nDE, PSO\n[PIPE_CATALOG]\npipes.pnc\n[PIPES]\nP1 PVC\n"
+                       "[PRESSURES]\nJ1 30\n", encoding="utf-8")
     assert catalog_rows(catalog)[0] == ("PVC", "100", "120", "10.5")
     payload = project_payload(project)
     assert payload["inp"] == inp
     assert payload["catalog"] == catalog
     assert payload["algorithms"] == ["DE", "PSO"]
+    assert payload["title"] == "Test project\nSecond line; with semicolon"
     assert payload["pipes"] == [("P1", "PVC")]
     assert payload["pressures"] == [("J1", "30")]
     assert portable_reference(inp, project) == "network.inp"
@@ -199,6 +220,7 @@ def test_save_validate_solve_and_show_results(editor, examples):
     # Reopen the saved project: same selections as edited.
     editor.load(path)
     assert not editor.algorithms["NSGA2"].get()
+    assert editor.title_value.startswith("Optimization of the Hanoi Network")
     assert len(editor._tree_values(editor.pipe_tree, selected_only=True)) == 34
 
 

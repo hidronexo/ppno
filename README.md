@@ -108,17 +108,22 @@ The `.inp` file remains unchanged.
 PPNO uses a plain-text `.pno` file with bracketed sections. Semicolon comments
 are supported.
 
-### `[PROJECT]`
+A file starts with `[TITLE]` and has no end marker. Older files with
+`[PROJECT]`, `Algorithm` in `[OPTIONS]` or a final `[END]` still load, with a
+warning; the desktop interface rewrites them in the current format when it
+saves.
 
-Required. Identifies the Hidronexo application and the project name.
+### `[TITLE]`
+
+Optional, first section. Free text describing the problem. The first line names
+the problem in results; further lines can hold any design data. Title lines are
+kept verbatim, so they may contain `;`.
 
 ```ini
-[PROJECT]
-application = ppno
-name = Optimization of the Hanoi Network
+[TITLE]
+Optimization of the Hanoi Network (Fujiwara & Khang, 1990)
+Minimum pressure 30 m at every demand node
 ```
-
-`version`, `author`, `company` and `date` are optional.
 
 ### `[INP]`
 
@@ -134,21 +139,14 @@ applies to `[PIPE_CATALOG]`.
 
 ### `[OPTIONS]`
 
-Optional. This section only accepts `Algorithm` or its alias `Algorithms`. If it
-is omitted, empty, or does not list any Stage 2 algorithm, PPNO runs only Stage
+Optional. The list of Stage 2 algorithms, separated by spaces, commas or tabs,
+on one or more lines. If the section is omitted or empty, PPNO runs only Stage
 1: Unit Headloss plus FLS-H refinement.
-
-You may list one or more algorithms on the same line. Values can be separated by
-spaces, commas, or tabs.
 
 ```ini
 [OPTIONS]
-Algorithm NSGA2 DE
+NSGA2 DE
 ```
-
-Recognized option names:
-
-- `Algorithm` or `Algorithms`
 
 Solver tuning values are not read from `[OPTIONS]`; see Solver Settings.
 
@@ -156,8 +154,8 @@ Solver tuning values are not read from `[OPTIONS]`; see Solver Settings.
 
 Stage 1:
 
-- `UH` - Unit Headloss heuristic. This is always run internally and is ignored
-  if listed under `Algorithm`.
+- `UH` - Unit Headloss heuristic, followed by FLS-H. It always runs and is not
+  listed in `[OPTIONS]`.
 
 Stage 2 with SciPy:
 
@@ -242,15 +240,14 @@ expensive.
 ## Example
 
 ```ini
-[PROJECT]
-application = ppno
-name = Example
+[TITLE]
+Example
 
 [INP]
 ./examples/HAN.inp
 
 [OPTIONS]
-Algorithm DE NSGA2
+DE NSGA2
 
 [PIPE_CATALOG]
 example.pnc

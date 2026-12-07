@@ -40,24 +40,23 @@ EXIT_MESSAGES = {
 }
 STAGES = {"heuristic": "Etapa 1 (UH)", "global": "Etapa 2", "refinement": "Refinamiento FLS-H"}
 CANCEL_GRACE_MS = 15000
-TEMPLATE = """; Proyecto PPNO
-[PROJECT]
-application = ppno
-name = Nuevo problema de optimización
+DEFAULT_TITLE = "Nuevo problema de optimización"
+TEMPLATE = f"""[TITLE]
+{DEFAULT_TITLE}
 
 [INP]
 
 [OPTIONS]
-; Algorithm DE DA NSGA2 MOEAD MACO PSO
+; DE DA NSGA2 MOEAD MACO PSO
 
 [PIPE_CATALOG]
 
 [PIPES]
 
 [PRESSURES]
-
-[END]
 """
+OBSOLETE_SECTIONS = ("[PROJECT]", "[END]")
+OBSOLETE_OPTION_KEYS = {"ALGORITHM", "ALGORITHMS"}
 
 
 # ----------------------------------------------------------- light text model
@@ -88,19 +87,20 @@ def _tokens(data: str) -> List[str]:
 
 
 def _sections(text: str) -> Dict[str, List[str]]:
-    """Data lines per upper-case section, without comments, up to [END]."""
+    """Data lines per upper-case section; [TITLE] lines keep their text verbatim."""
     result: Dict[str, List[str]] = {}
     current: Optional[str] = None
     for raw in text.splitlines():
         data = raw.split(";", 1)[0].strip()
-        if not data:
-            continue
         if data.startswith("[") and data.endswith("]"):
             current = data.strip("[] ").upper()
-            if current == "END":
+            if current == "END":  # obsolete terminator: the old format ignored the rest
                 break
             result.setdefault(current, [])
-        elif current is not None:
+            continue
+        if current == "TITLE":
+            data = raw.strip()
+        if data and current is not None:
             result[current].append(data)
     return result
 
@@ -111,40 +111,60 @@ def _data_lines(values: Iterable[Sequence[object]]) -> List[str]:
 
 def render_project(
     source: str,
+    title: str,
     inp_reference: str,
     catalog_reference: str,
     algorithms: Sequence[str],
     pipes: Sequence[Tuple[str, str]],
     pressures: Sequence[Tuple[str, str]],
 ) -> str:
-    """Update the editable sections while retaining comments and unknown sections."""
+    """Update the editable sections while retaining comments and unknown sections.
+
+    Obsolete [PROJECT] and [END] headers are dropped; text that followed [END]
+    is kept as comments.
+    """
+    title_lines = [line.rstrip() for line in title.strip().splitlines()]
     replacements = {
+        "[TITLE]": title_lines,
         "[INP]": [inp_reference],
-        "[OPTIONS]": ["Algorithm " + " ".join(algorithms)] if algorithms else [],
+        "[OPTIONS]": [" ".join(algorithms)] if algorithms else [],
         "[PIPE_CATALOG]": [catalog_reference],
         "[PIPES]": _data_lines(pipes),
         "[PRESSURES]": _data_lines(pressures),
     }
     output: List[str] = []
+    trailer: List[str] = []
     seen = set()
     section: Optional[str] = None
     inserted = False
-    ended = False
 
     for raw in source.splitlines():
         data = raw.split(";", 1)[0].strip()
-        if ended:
-            output.append(raw)
+        if section == "[END]":
+            # The old format ignored everything after [END]: keep it as comments.
+            trailer.append(raw if not data or raw.lstrip().startswith(";") else "; " + raw)
             continue
         if data.startswith("[") and data.endswith("]"):
             if section in replacements and not inserted:
                 output.extend(replacements[section])
+                inserted = True
             section = data.upper()
             inserted = False
-            ended = section == "[END]"
+            if section in OBSOLETE_SECTIONS:
+                continue
             output.append(raw)
             if section in replacements:
                 seen.add(section)
+            continue
+        if section == "[PROJECT]":
+            continue
+        if section == "[TITLE]":
+            if raw.strip():
+                if not inserted:
+                    output.extend(replacements[section])
+                    inserted = True
+                continue
+            output.append(raw)
             continue
         if section in replacements and data:
             # Standalone and trailing comments survive structured editing.
@@ -159,18 +179,13 @@ def render_project(
     if section in replacements and not inserted:
         output.extend(replacements[section])
 
-    end_index = next(
-        (i for i, line in enumerate(output) if line.split(";", 1)[0].strip().upper() == "[END]"),
-        len(output),
-    )
-    missing: List[str] = []
+    if "[TITLE]" not in seen:
+        output[0:0] = ["[TITLE]", *title_lines, ""]
     for header, values in replacements.items():
-        if header not in seen:
-            missing.extend([header, *values, ""])
-    if missing:
-        output[end_index:end_index] = missing
-    if not any(line.split(";", 1)[0].strip().upper() == "[END]" for line in output):
-        output.extend(["", "[END]"])
+        if header not in seen and header != "[TITLE]":
+            output.extend(["", header, *values])
+    if trailer:
+        output.extend(["", *trailer])
     return "\n".join(output).rstrip() + "\n"
 
 
@@ -247,9 +262,17 @@ def project_payload(path: Path) -> Dict[str, Any]:
 
     algorithms: List[str] = []
     for raw in sections.get("OPTIONS", []):
-        tokens = [token for token in _tokens(raw.replace("=", " "))]
-        if tokens and tokens[0].upper().replace("_", "") in {"ALGORITHM", "ALGORITHMS"}:
-            algorithms.extend(token.upper() for token in tokens[1:])
+        tokens = _tokens(raw.replace("=", " "))
+        if tokens and tokens[0].upper() in OBSOLETE_OPTION_KEYS:
+            tokens = tokens[1:]
+        algorithms.extend(token.upper() for token in tokens)
+
+    title = "\n".join(sections.get("TITLE", []))
+    if not title:  # migrate the name of the obsolete [PROJECT] section
+        for raw in sections.get("PROJECT", []):
+            key, _, value = raw.partition("=")
+            if key.strip().lower() == "name" and value.strip():
+                title = value.strip().strip("\"'")
 
     def pairs(name: str) -> List[Tuple[str, str]]:
         rows = []
@@ -263,6 +286,7 @@ def project_payload(path: Path) -> Dict[str, Any]:
     catalog_raw = first_value("PIPE_CATALOG")
     return {
         "source": source,
+        "title": title,
         "inp": resolve_reference(inp_raw, path) if inp_raw else None,
         "catalog": resolve_reference(catalog_raw, path) if catalog_raw else None,
         "algorithms": list(dict.fromkeys(algorithms)),
@@ -456,6 +480,7 @@ class ProjectEditor:
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=10, pady=5)
         self._build_project_tab()
+        self._set_title_value(DEFAULT_TITLE)
         self.pipe_tree = self._build_assignment_tab("Tuberías", ("use", "id", "group"), (70, 220, 300))
         self.pressure_tree = self._build_assignment_tab(
             "Presiones", ("use", "id", "pressure"), (70, 220, 220)
@@ -492,19 +517,24 @@ class ProjectEditor:
         self.notebook.add(tab, text="Proyecto")
         self.inp_text = tk.StringVar(value="No seleccionado")
         self.catalog_text = tk.StringVar(value="No seleccionado")
+        ttk.Label(tab, text="Título y datos del problema").grid(row=0, column=0, sticky="nw", pady=9)
+        self.title_box = tk.Text(tab, height=3, wrap="word", undo=True)
+        self.title_box.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(12, 0), pady=9)
+        self.title_box.bind("<<Modified>>", self._title_modified)
         for row, (label, variable, command) in enumerate(
             (
                 ("Modelo EPANET (.inp)", self.inp_text, self.choose_inp),
                 ("Catálogo de tuberías (.pnc)", self.catalog_text, self.choose_catalog),
             )
         ):
-            ttk.Label(tab, text=label).grid(row=row, column=0, sticky="w", pady=9)
-            ttk.Entry(tab, textvariable=variable, state="readonly").grid(row=row, column=1, sticky="ew", padx=12)
-            ttk.Button(tab, text="Seleccionar…", command=command).grid(row=row, column=2)
+            ttk.Label(tab, text=label).grid(row=row + 1, column=0, sticky="w", pady=9)
+            ttk.Entry(tab, textvariable=variable, state="readonly").grid(
+                row=row + 1, column=1, sticky="ew", padx=12)
+            ttk.Button(tab, text="Seleccionar…", command=command).grid(row=row + 1, column=2)
         tab.columnconfigure(1, weight=1)
 
         algorithms = ttk.LabelFrame(tab, text="Etapa 2 - metaheurísticas opcionales", padding=12)
-        algorithms.grid(row=2, column=0, columnspan=3, sticky="ew", pady=18)
+        algorithms.grid(row=3, column=0, columnspan=3, sticky="ew", pady=18)
         for column, name in enumerate(ALGORITHMS):
             ttk.Checkbutton(
                 algorithms, text=name, variable=self.algorithms[name], command=self.mark_dirty
@@ -516,7 +546,22 @@ class ProjectEditor:
                 "Las metaheurísticas seleccionadas se añaden como etapa 2."
             ),
             wraplength=760,
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=6)
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=6)
+
+    @property
+    def title_value(self) -> str:
+        return self.title_box.get("1.0", "end").strip()
+
+    def _set_title_value(self, text: str) -> None:
+        self.title_box.delete("1.0", "end")
+        self.title_box.insert("1.0", text)
+        self.title_box.edit_modified(False)
+        self.title_box.edit_reset()
+
+    def _title_modified(self, _event: Optional[tk.Event] = None) -> None:
+        if self.title_box.edit_modified():
+            self.title_box.edit_modified(False)
+            self.mark_dirty()
 
     def _build_assignment_tab(self, title: str, columns: Sequence[str], widths: Sequence[int]) -> ttk.Treeview:
         tab = ttk.Frame(self.notebook, padding=10)
@@ -800,6 +845,7 @@ class ProjectEditor:
             return
         self.path = None
         self.source = TEMPLATE
+        self._set_title_value(DEFAULT_TITLE)
         self.inp_path = None
         self.catalog_path = None
         self.inp_text.set("No seleccionado")
@@ -827,6 +873,7 @@ class ProjectEditor:
             payload = project_payload(path)
             self.path = Path(path)
             self.source = str(payload["source"])
+            self._set_title_value(str(payload["title"]))
             self.inp_path = payload["inp"]
             self.catalog_path = payload["catalog"]
             self.inp_text.set(str(self.inp_path) if self.inp_path else "No seleccionado")
@@ -861,8 +908,12 @@ class ProjectEditor:
             except ValueError:
                 raise ValueError(f"Presión no válida en el nudo {node}: {value}") from None
         algorithms = [name for name in ALGORITHMS if self.algorithms[name].get()]
+        title = self.title_value or DEFAULT_TITLE
+        if any(line.strip().startswith("[") for line in title.splitlines()):
+            raise ValueError("Ninguna línea del título puede empezar por '['.")
         return render_project(
             self.source,
+            title,
             portable_reference(self.inp_path, destination),
             portable_reference(self.catalog_path, destination),
             algorithms,

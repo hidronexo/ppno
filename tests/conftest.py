@@ -39,9 +39,9 @@ def small_project(tmp_path: Path) -> Path:
     )
     path = folder / "case.pno"
     path.write_text(
-        "[PROJECT]\napplication = ppno\nname = Small case\n\n"
+        "[TITLE]\nSmall case\n\n"
         "[INP]\nHAN.inp\n\n[PIPE_CATALOG]\npipes.pnc\n\n"
-        "[PIPES]\n1 A\n2 A\n3 A\n\n[PRESSURES]\n2 30\n3 30\n[END]\n",
+        "[PIPES]\n1 A\n2 A\n3 A\n\n[PRESSURES]\n2 30\n3 30\n",
         encoding="utf-8",
     )
     return path

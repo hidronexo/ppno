@@ -17,10 +17,10 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 PROJECT_SUFFIX = ".pno"
 CATALOG_SUFFIX = ".pnc"
-APPLICATION = "ppno"
 ENCODINGS = ("utf-8-sig", "cp1252")
-KNOWN_SECTIONS = ("PROJECT", "INP", "OPTIONS", "PIPE_CATALOG", "PIPES", "PRESSURES")
-OPTION_ALGORITHM_KEYS = {"ALGORITHM", "ALGORITHMS"}
+KNOWN_SECTIONS = ("TITLE", "INP", "OPTIONS", "PIPE_CATALOG", "PIPES", "PRESSURES")
+OBSOLETE_SECTIONS = ("PROJECT", "END")
+OBSOLETE_OPTION_KEYS = {"ALGORITHM", "ALGORITHMS"}
 
 Section = List[Tuple[int, str]]
 PathLike = Union[str, Path]
@@ -88,6 +88,7 @@ class Project:
 
     path: Path
     name: str
+    title: str
     inp_path: Path
     catalog_path: Path
     algorithms: List[str]
@@ -135,21 +136,25 @@ def tokenize(content: str) -> Tuple[str, ...]:
 def parse_sections(text: str) -> Tuple[Dict[str, Section], List[Tuple[int, str]]]:
     """Return data lines grouped by upper-case section name.
 
-    Reading stops at ``[END]``. The second item lists data lines that appear
-    before the first section header.
+    ``[TITLE]`` lines are free text kept verbatim (only trimmed), so they may
+    contain ``;``. Other lines lose their ``;`` comments. An obsolete ``[END]``
+    header is recorded and stops reading. The second item lists
+    data lines that appear before the first section header.
     """
     sections: Dict[str, Section] = {}
     orphans: List[Tuple[int, str]] = []
     current: Optional[str] = None
     for number, raw in enumerate(text.splitlines(), 1):
         data = strip_comment(raw)
-        if not data:
-            continue
         if data.startswith("[") and data.endswith("]"):
             current = data.strip("[] ").upper()
-            if current == "END":
-                break
             sections.setdefault(current, [])
+            if current == "END":  # obsolete terminator: the old format ignored the rest
+                break
+            continue
+        if current == "TITLE":
+            data = raw.strip()
+        if not data:
             continue
         if current is None:
             orphans.append((number, data))
@@ -267,7 +272,7 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
 
     Hydraulic consistency (IDs present in the INP model) is checked separately
     by :mod:`ppno.hydraulic`. ``algorithm_names`` lists the accepted
-    ``[OPTIONS] Algorithm`` values; an empty sequence skips that check.
+    ``[OPTIONS]`` algorithm names; an empty sequence skips that check.
 
     Returns the project (``None`` if errors prevent building it) and all issues.
     """
@@ -294,23 +299,14 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
     for line, _ in orphans:
         error("orphan_line", "Data line outside any section", line=line)
     for section in sections:
-        if section not in KNOWN_SECTIONS:
+        if section in OBSOLETE_SECTIONS:
+            warning("obsolete_section", f"Section [{section}] is no longer used and is ignored", section)
+        elif section not in KNOWN_SECTIONS:
             warning("unknown_section", f"Section [{section}] is ignored", section)
 
-    # [PROJECT]
-    meta: Dict[str, str] = {}
-    for line, data in sections.get("PROJECT", []):
-        key, sep, value = data.partition("=")
-        if not sep or not key.strip() or not value.strip():
-            error("project_syntax", "Expected 'key = value'", "PROJECT", line)
-            continue
-        meta[key.strip().lower()] = value.strip().strip("\"'")
-    if "PROJECT" not in sections:
-        error("missing_section", "Mandatory section [PROJECT] is missing", "PROJECT")
-    elif meta.get("application", "").lower() != APPLICATION:
-        error("project_application", "[PROJECT] application must be ppno", "PROJECT")
-    if "PROJECT" in sections and not meta.get("name"):
-        error("project_name", "[PROJECT] name is required", "PROJECT")
+    # [TITLE]: free text; the first line names the problem.
+    title_lines = [data for _, data in sections.get("TITLE", [])]
+    title = "\n".join(title_lines)
 
     # [INP] and [PIPE_CATALOG]
     def single_file(section: str, suffix: str) -> Optional[Path]:
@@ -337,12 +333,12 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
     accepted = {value.upper() for value in algorithm_names}
     algorithms: List[str] = []
     for line, data in sections.get("OPTIONS", []):
-        words = tokenize(data.replace("=", " "))
-        if not words or words[0].upper().replace("_", "") not in OPTION_ALGORITHM_KEYS:
-            error("unknown_option", f"Unsupported option '{data}'; only Algorithm is accepted",
-                  "OPTIONS", line)
-            continue
-        for word in words[1:]:
+        words = list(tokenize(data.replace("=", " ")))
+        if words and words[0].upper() in OBSOLETE_OPTION_KEYS:
+            warning("obsolete_option", f"'{words[0]}' is no longer needed; list the algorithms only",
+                    "OPTIONS", line)
+            words = words[1:]
+        for word in words:
             upper = word.upper()
             if accepted and upper not in accepted:
                 error("unknown_algorithm", f"Unknown algorithm '{word}'", "OPTIONS", line, word)
@@ -407,7 +403,8 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
     used = {pipe.group for pipe in pipes}
     project = Project(
         path=path.resolve(),
-        name=meta["name"],
+        name=title_lines[0] if title_lines else path.stem,
+        title=title,
         inp_path=inp_path.resolve(),
         catalog_path=catalog_path.resolve(),
         algorithms=algorithms,
