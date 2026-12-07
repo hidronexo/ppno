@@ -44,6 +44,7 @@ packages = ["ppno", "ppno_gui"]
 
 [tool.setuptools.package-data]
 ppno = ["examples/*.pno", "examples/*.pnc", "examples/*.inp"]
+ppno_gui = ["assets/*.png"]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]

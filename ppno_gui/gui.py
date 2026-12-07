@@ -40,6 +40,8 @@ EXIT_MESSAGES = {
 }
 STAGES = {"heuristic": "Etapa 1 (UH)", "global": "Etapa 2", "refinement": "Refinamiento FLS-H"}
 CANCEL_GRACE_MS = 15000
+ICON_FILES = ("ppno-256.png", "ppno-32.png")
+ASSETS = Path(__file__).resolve().parent / "assets"
 DEFAULT_TITLE = "Nuevo problema de optimización"
 TEMPLATE = f"""[TITLE]
 {DEFAULT_TITLE}
@@ -448,6 +450,7 @@ class ProjectEditor:
         self.progress_text = tk.StringVar(value="")
 
         root.title("Hidronexo PPNO - Optimizador de redes a presión")
+        self._set_icon()
         root.geometry("1120x760")
         root.minsize(880, 600)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -491,6 +494,14 @@ class ProjectEditor:
         self.back_to_edit(initial=True)
 
         ttk.Label(root, textvariable=self.status, relief="sunken", anchor="w", padding=5).pack(fill="x")
+
+    def _set_icon(self) -> None:
+        """Window icon; a missing or unreadable file only loses the icon."""
+        try:
+            self._icons = [tk.PhotoImage(master=self.root, file=str(ASSETS / name)) for name in ICON_FILES]
+            self.root.iconphoto(True, *self._icons)
+        except (tk.TclError, OSError) as exc:
+            logger.warning("Window icon unavailable: %s", exc)
 
     # ------------------------------------------------------------------ layout
 

@@ -261,3 +261,8 @@ def test_cancel_from_gui(editor, examples):
     editor.cancel()
     wait_engine(editor, timeout=60)
     assert editor.status.get() == gui.EXIT_MESSAGES[5]
+
+
+def test_window_icon_is_set(editor):
+    assert gui.ASSETS.joinpath("ppno-256.png").is_file()
+    assert len(editor._icons) == 2 and editor._icons[0].width() == 256
