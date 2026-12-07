@@ -1,27 +1,27 @@
-import logging
-import queue
+import subprocess
+import sys
+import time
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
-from ppno.gui import (
+from ppno_gui import gui
+from ppno_gui.gui import (
     catalog_rows,
+    engine_command,
     network_ids,
     portable_reference,
     project_payload,
+    read_text,
     render_project,
-    run_optimization,
     save_text,
 )
 
 
 def test_save_text_replaces_document_atomically(tmp_path):
-    path = tmp_path / "problem.hnx"
+    path = tmp_path / "problem.pno"
     path.write_text("old", encoding="utf-8")
-
     save_text(path, "new\n")
-
     assert path.read_text(encoding="utf-8") == "new\n"
 
 
@@ -47,50 +47,48 @@ keep this
 1 old
 
 [END]
+; trailer
+[AFTER]
+untouched 1
 """
-
-    rendered = render_project(
-        source,
-        "network.inp",
-        "pipes.cat",
-        ["DA", "PSO"],
-        [("P1", "PVC")],
-        [("J1", "25.0")],
-    )
-
-    assert "network.inp" in rendered
+    rendered = render_project(source, "network.inp", "pipes.pnc", ["DA", "PSO"],
+                              [("P1", "PVC")], [("J1", "25.0")])
+    assert "; heading" in rendered and "name = Test project" in rendered
     assert "; retained note" in rendered
     assert "Algorithm DA PSO" in rendered
     assert "[EXTRA]\nkeep this" in rendered
-    assert "[PIPE_CATALOG]\npipes.cat" in rendered
+    assert "[PIPE_CATALOG]\npipes.pnc" in rendered
     assert "[PIPES]\nP1    PVC" in rendered
     assert "[PRESSURES]\nJ1    25.0" in rendered
     assert "old.inp" not in rendered
+    assert rendered.endswith("[END]\n; trailer\n[AFTER]\nuntouched 1\n")
+
+
+def test_render_roundtrip_keeps_example_information(examples):
+    path = examples / "example_3.pno"
+    payload = project_payload(path)
+    rendered = render_project(payload["source"], portable_reference(payload["inp"], path),
+                              portable_reference(payload["catalog"], path), payload["algorithms"],
+                              payload["pipes"], payload["pressures"])
+    target = path.with_name("copy.pno")
+    target.write_text(rendered, encoding="utf-8")
+    reread = project_payload(target)
+    for key in ("algorithms", "pipes", "pressures", "inp", "catalog"):
+        assert reread[key] == payload[key]
+    original_comments = [line for line in payload["source"].splitlines() if line.startswith(";")]
+    assert original_comments == [line for line in rendered.splitlines() if line.startswith(";")]
 
 
 def test_network_ids_reads_only_junctions_and_pipes(tmp_path):
     inp = tmp_path / "network.inp"
-    inp.write_text(
-        """[JUNCTIONS]
-J1 10 2
-J2 11 3
-[RESERVOIRS]
-R1 100
-[PIPES]
-P1 J1 J2 100 50 100 0 Open
-[PUMPS]
-PU1 J1 R1 HEAD C1
-""",
-        encoding="utf-8",
-    )
-
+    inp.write_text("[JUNCTIONS]\nJ1 10 2\nJ2 11 3\n[RESERVOIRS]\nR1 100\n[PIPES]\n"
+                   "P1 J1 J2 100 50 100 0 Open\n[PUMPS]\nPU1 J1 R1 HEAD C1\n", encoding="utf-8")
     assert network_ids(inp) == (["J1", "J2"], ["P1"])
 
 
 def test_network_ids_rejects_duplicates(tmp_path):
     inp = tmp_path / "network.inp"
     inp.write_text("[JUNCTIONS]\nJ1 1 1\nJ1 1 1\n[PIPES]\nP1 J1 J1 1 1 1 0 Open\n")
-
     with pytest.raises(ValueError, match="duplicado"):
         network_ids(inp)
 
@@ -98,29 +96,12 @@ def test_network_ids_rejects_duplicates(tmp_path):
 def test_catalog_rows_and_project_payload(tmp_path):
     inp = tmp_path / "network.inp"
     inp.write_text("[JUNCTIONS]\nJ1 1 1\n[PIPES]\nP1 J1 J1 1 1 1 0 Open\n")
-    catalog = tmp_path / "pipes.cat"
-    catalog.write_text("; comment\nPVC 100 120 10.5\nPVC 150 120 15.0\n")
-    project = tmp_path / "problem.hnx"
-    project.write_text(
-        """[PROJECT]
-application = ppno
-name = Test project
-
-[INP]
-network.inp
-[OPTIONS]
-Algorithms DE, PSO
-[PIPE_CATALOG]
-pipes.cat
-[PIPES]
-P1 PVC
-[PRESSURES]
-J1 30
-[END]
-""",
-        encoding="utf-8",
-    )
-
+    catalog = tmp_path / "pipes.pnc"
+    catalog.write_bytes("﻿; comentario\nPVC 100 120 10.5\nPVC 150 120 15.0\n".encode("utf-8"))
+    project = tmp_path / "problem.pno"
+    project.write_text("[PROJECT]\napplication = ppno\nname = Test project\n\n[INP]\nnetwork.inp\n"
+                       "[OPTIONS]\nAlgorithms DE, PSO\n[PIPE_CATALOG]\npipes.pnc\n[PIPES]\nP1 PVC\n"
+                       "[PRESSURES]\nJ1 30\n[END]\n", encoding="utf-8")
     assert catalog_rows(catalog)[0] == ("PVC", "100", "120", "10.5")
     payload = project_payload(project)
     assert payload["inp"] == inp
@@ -132,57 +113,129 @@ J1 30
 
 
 def test_catalog_rows_rejects_invalid_shape(tmp_path):
-    catalog = tmp_path / "pipes.cat"
+    catalog = tmp_path / "pipes.pnc"
     catalog.write_text("PVC 100 120\n")
-
     with pytest.raises(ValueError, match="esperaban"):
         catalog_rows(catalog)
 
 
-class FakeOptimization:
-    def __init__(self, path):
-        self.path = Path(path)
-        self.pipes = [{"id": "P1", "group": "PVC", "length": 25.0}]
-        self.pipe_sizes = {
-            "PVC": [{"diameter": 100.0, "roughness": 120.0, "price": 3.0}]
-        }
-        self.results = [
-            {
-                "Algorithm": "UH",
-                "Attempt": 1,
-                "Success": "YES",
-                "Time (s)": "0.10",
-                "Simulations": 2,
-                "Cost": "75.00",
-            }
-        ]
-        self.best_algorithm_name = "UH"
-        self.closed = False
-
-    def solve(self):
-        logging.getLogger("ppno.test").info("working")
-        return [0]
-
-    def pretty_print(self, solution):
-        return None
-
-    def get_cost(self):
-        return 75.0
-
-    def close(self):
-        self.closed = True
+def test_read_text_cp1252(tmp_path):
+    path = tmp_path / "a.pno"
+    path.write_bytes("name = Diseño\n".encode("cp1252"))
+    assert read_text(path) == "name = Diseño\n"
 
 
-def test_run_optimization_emits_log_and_structured_result(tmp_path):
-    events = queue.Queue()
+def test_gui_does_not_import_engine_dependencies():
+    code = (
+        "import sys, ppno_gui.gui\n"
+        "bad = [m for m in ('ppno', 'numpy', 'scipy', 'pygmo', 'entoolkit') if m in sys.modules]\n"
+        "assert not bad, bad\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
-    with patch("ppno.gui.Optimization", FakeOptimization):
-        run_optimization(tmp_path / "problem.hnx", events)
 
-    emitted = []
-    while not events.empty():
-        emitted.append(events.get_nowait())
-    assert any(kind == "log" and "working" in value for kind, value in emitted)
-    done = next(value for kind, value in emitted if kind == "done")
-    assert done["cost"] == 75.0
-    assert done["pipes"] == [("P1", "PVC", "100.0000", "120.000000", "25.00", "3.00", "75.00")]
+def test_engine_command_uses_this_interpreter():
+    command = engine_command("validate", "x.pno")
+    assert command[1:] == ["-m", "ppno.cli", "validate", "x.pno"]
+    assert Path(command[0]).parent == Path(sys.executable).parent
+
+
+# ------------------------------------------------------------------ end to end
+
+
+@pytest.fixture
+def editor(monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"No display: {exc}")
+    root.withdraw()
+    messages = []
+    for name in ("showinfo", "showerror", "showwarning"):
+        monkeypatch.setattr(gui.messagebox, name, lambda title, text, _n=name: messages.append((_n, title, text)))
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a: True)
+    monkeypatch.setattr(gui.messagebox, "askyesnocancel", lambda *a: False)
+    instance = gui.ProjectEditor(root)
+    instance.messages = messages
+    yield instance
+    if instance.engine is not None:
+        instance.engine.kill()
+    root.destroy()
+
+
+def wait_engine(editor, timeout=300):
+    end = time.monotonic() + timeout
+    while editor.busy and time.monotonic() < end:
+        editor.root.update()
+        time.sleep(0.02)
+    assert not editor.busy, "engine did not finish"
+
+
+def test_save_validate_solve_and_show_results(editor, examples):
+    path = examples / "example_1.pno"
+    editor.load(path)
+    assert not editor.messages
+    editor.algorithms["NSGA2"].set(False)  # stage 1 only keeps the test fast
+    editor.mark_dirty()
+    editor.validate()  # saves first
+    assert project_payload(path)["algorithms"] == []
+    wait_engine(editor)
+    assert editor.messages[-1][0] == "showinfo", editor.messages
+    assert editor.validation_path is not None and editor.validation_path.is_file()
+    assert str(editor.run_button.cget("state")) == "normal"
+
+    editor.optimize()
+    wait_engine(editor)
+    assert editor.results_path is not None and editor.results_path.is_file()
+    assert len(editor.solution_tree.get_children()) == 34
+    assert len(editor.nodes_tree.get_children()) == 31
+    assert editor.summary_tree.get_children()
+    assert editor.cost_text.get().startswith("Coste total")
+    log = editor.log.get("1.0", "end")
+    assert "UNIT HEADLOSS" in log
+
+    # Reopen the saved project: same selections as edited.
+    editor.load(path)
+    assert not editor.algorithms["NSGA2"].get()
+    assert len(editor._tree_values(editor.pipe_tree, selected_only=True)) == 34
+
+
+def test_external_change_invalidates_validation(editor, examples):
+    path = examples / "example_2.pno"
+    editor.load(path)
+    editor.validate()
+    wait_engine(editor)
+    with (examples / "example_2.pnc").open("a", encoding="utf-8") as handle:
+        handle.write("; changed\n")
+    editor.optimize()
+    assert editor.messages[-1][1] == "Validación caducada"
+    assert str(editor.run_button.cget("state")) == "disabled"
+
+
+def test_invalid_project_shows_engine_issues(editor, examples):
+    path = examples / "example_2.pno"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("101    NYT", "101    NOPE"), encoding="utf-8")
+    editor.load(path)
+    editor.validate()
+    wait_engine(editor)
+    kind, title, text = editor.messages[-1]
+    assert kind == "showerror" and "NOPE" in text and "línea" in text
+    assert editor.validated_fingerprint is None
+
+
+def test_cancel_from_gui(editor, examples):
+    path = examples / "example_3.pno"
+    editor.load(path)
+    editor.validate()
+    wait_engine(editor)
+    editor.optimize()
+    end = time.monotonic() + 60
+    while time.monotonic() < end and "Etapa 1" not in editor.progress_text.get():
+        editor.root.update()
+        time.sleep(0.02)
+    editor.cancel()
+    wait_engine(editor, timeout=60)
+    assert editor.status.get() == gui.EXIT_MESSAGES[5]

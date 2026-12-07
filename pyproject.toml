@@ -12,7 +12,7 @@ description = "Pressurized Pipe Network Optimizer"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
@@ -34,13 +34,13 @@ dev = ["pytest>=8.0"]
 "Bug Tracker" = "https://github.com/hidronexo/ppno/issues"
 
 [project.scripts]
-ppno = "ppno.ppno:main"
+ppno = "ppno.cli:main"
 
 [project.gui-scripts]
-ppno-gui = "ppno.gui:main"
+ppno-gui = "ppno_gui.gui:main"
 
 [tool.setuptools]
-packages = ["ppno"]
+packages = ["ppno", "ppno_gui"]
 include-package-data = true
 
 [tool.pixi.workspace]
@@ -65,14 +65,15 @@ dev = { features = ["dev"], solve-group = "default" }
 
 [tool.pixi.pypi-dependencies]
 ppno = { path = ".", editable = true }
-entoolkit = { git = "https://github.com/hidronexo/entoolkit.git" }
+entoolkit = { git = "https://github.com/hidronexo/entoolkit.git", rev = "d2404e6632db0f8b58f1ab1f912668cad044ab83" }
 hidronexo-runtime = { git = "https://github.com/hidronexo/hidronexo_runtime.git", rev = "v0.1.0" }
 
 [tool.pixi.tasks]
-gui = "python -m ppno.gui"
+gui = "python -m ppno_gui.gui"
+ppno = "python -m ppno.cli"
 test = "pytest -q"
-lint = "ruff check ppno tests"
-typecheck = "mypy ppno"
+lint = "ruff check ppno ppno_gui tests"
+typecheck = "mypy ppno ppno_gui"
 release = "cz bump"
 
 [tool.commitizen]
@@ -87,7 +88,7 @@ python_version = "3.11"
 ignore_missing_imports = true
 
 [tool.ruff]
-target-version = "py38"
+target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]

@@ -4,7 +4,7 @@ name = Optimization of the New York Network (Murphy, Simpson & Dandy, 1993)
 
 [INP]
 ; EPANET .inp model file. Relative paths may be written from the current
-; working directory or from this .hnx file location.
+; working directory or from this .pno file location.
 NYT.inp
 
 [OPTIONS]
@@ -14,7 +14,7 @@ NYT.inp
 
 [PIPE_CATALOG]
 ; Pipe catalog file with group, diameter, roughness and price columns.
-example_2.cat
+example_2.pnc
 
 [PIPES]
 ; EPANET pipe ID    pipe-size group

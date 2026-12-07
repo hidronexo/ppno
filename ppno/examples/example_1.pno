@@ -1,21 +1,21 @@
 [PROJECT]
 application = ppno
-name = Optimization of the Balerma Irrigation Network
+name = Optimization of the Hanoi Network (Fujiwara & Khang, 1990)
 
 [INP]
 ; EPANET .inp model file. Relative paths may be written from the current
-; working directory or from this .hnx file location.
-BIN.inp
+; working directory or from this .pno file location.
+HAN.inp
 
 [OPTIONS]
 ; Optional section. If Algorithm is omitted, PPNO only runs the mandatory
 ; Unit Headloss heuristic and FLS-H local refinement.
 ; Available algorithms: DE DA NSGA2 MOEAD MACO PSO
-Algorithm NSGA2
 
+Algorithm NSGA2
 [PIPE_CATALOG]
 ; Pipe catalog file with group, diameter, roughness and price columns.
-example_3.cat
+example_1.pnc
 
 [PIPES]
 ; EPANET pipe ID    pipe-size group

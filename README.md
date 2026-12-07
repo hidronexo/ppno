@@ -21,7 +21,7 @@ The optimizer is built around a two-stage workflow:
 - Feasible-solution seeding for metaheuristics.
 - `.scn` result files for successful Stage 2 algorithms.
 - Semantic validation for missing entities, invalid pipe catalog entries, and option names.
-- Multi-encoding support for `.hnx` files: UTF-8, UTF-16, CP1252, then Latin-1 fallback.
+- Multi-encoding support for `.pno` files: UTF-8, UTF-16, CP1252, then Latin-1 fallback.
 
 ## Installation
 
@@ -50,25 +50,29 @@ pip install .
 
 ## Usage
 
-Run an optimization problem:
+PPNO is an engine with a command-line interface plus a separate desktop
+interface. See [docs/cli.md](docs/cli.md) for the complete contract (commands,
+JSON documents, progress events and exit codes).
 
 ```bash
-ppno path/to/problem.hnx
+ppno validate path/to/problem.pno --output runs/001/validation.json
+ppno solve path/to/problem.pno --validation runs/001/validation.json      --output runs/001/results.json --progress jsonl
 ```
 
-Equivalent module form:
+`python -m ppno.cli` is equivalent to `ppno`. The short form
+`ppno path/to/problem.pno` validates, optimizes and prints the solution table
+on stderr. Use `--seed N` for reproducible runs and `--max-time` / `--retries`
+to bound the optional metaheuristics.
 
-```bash
-python -m ppno.ppno path/to/problem.hnx
-```
-
-If no argument is provided, PPNO prints the command help and exits successfully.
-Fatal optimization or validation errors exit with status code `1`.
+Exit codes: `0` success, `1` error, `2` invalid arguments, `3` invalid input
+or stale validation, `4` no feasible design, `5` cancelled.
 
 ## Output Files
 
-PPNO writes scenario files next to the EPANET `.inp` model for successful Stage
-2 algorithm runs:
+`solve --output` writes a JSON results document with the selected design, its
+final hydraulic verification, per-algorithm statistics and diagnostics.
+
+`solve --export-scn DIR` also writes one scenario file per Stage 2 algorithm:
 
 ```text
 <inp_name>_result_<algorithm>.scn
@@ -95,7 +99,7 @@ The `.inp` file remains unchanged.
 
 ## Problem File Format
 
-PPNO uses a plain-text `.hnx` file with bracketed sections. Semicolon comments
+PPNO uses a plain-text `.pno` file with bracketed sections. Semicolon comments
 are supported.
 
 ### `[PROJECT]`
@@ -113,8 +117,9 @@ name = Optimization of the Hanoi Network
 ### `[INP]`
 
 Required. Path to the EPANET `.inp` model. Relative paths are resolved from the
-current working directory, the `.hnx` file directory, or the `.hnx` file
-directory using only the `.inp` file name.
+`.pno` file directory first, then from the current working directory, and
+finally from the `.pno` file directory using only the file name. The same rule
+applies to `[PIPE_CATALOG]`.
 
 ```ini
 [INP]
@@ -139,8 +144,7 @@ Recognized option names:
 
 - `Algorithm` or `Algorithms`
 
-Solver tuning values are not read from `[OPTIONS]`. They are configured in
-`ppno/constants.py`.
+Solver tuning values are not read from `[OPTIONS]`; see Solver Settings.
 
 ### Supported Algorithms
 
@@ -161,29 +165,14 @@ Stage 2 with PyGMO:
 - `MACO` - Multi-objective Ant Colony Optimizer
 - `PSO` - Non-dominated Sorting Particle Swarm Optimizer
 
-### Solver Constants
+### Solver Settings
 
-Edit `ppno/constants.py` to adjust global solver behavior:
-
-Global optimization parameters:
-
-- `PENALTY_VALUE` - base penalty added to infeasible SciPy objective values.
-- `MAX_RETRIES` - maximum attempts for each Stage 2 algorithm.
-- `MAX_ALGORITHM_TIME` - time limit, in seconds, for each SciPy or PyGMO
-  algorithm attempt.
-- `RANDOM_SEED` - optional integer seed for NumPy and PyGMO; `None` leaves runs
-  stochastic.
-- `POPULATION_SIZE` - number of individuals in PyGMO populations.
-- `GENERATIONS` - PyGMO generations per evolution trial.
-- `PATIENCE` - PyGMO trials without improvement before convergence is assumed.
-- `MAX_TRIALS` - maximum PyGMO evolution trials per algorithm attempt.
-
-Local search (FLS-H) settings:
-
-- `LS_MAX_ITER` - maximum iterations in the FLS-H refinement loop.
-- `LS_ACCEPTANCE_THRESHOLD` - allowed temporary cost worsening in FLS-H, as a
-  decimal fraction; `0.01` means 1%.
-- `LS_NEIGHBORHOOD_SIZE` - candidate solutions generated per FLS-H iteration.
+Defaults live in `ppno/optimizer.py` (`OptimizerSettings`: retries per
+metaheuristic and FLS-H iterations, neighbors and accepted worsening) and in
+`ppno/solvers.py` (`SolverSettings`: time limit per attempt, PyGMO population,
+generations, patience and trials, and the random seed). The command line
+exposes `--seed`, `--max-time` and `--retries`; the effective configuration is
+recorded in the validation and results documents.
 
 ### `[PIPES]`
 
@@ -214,15 +203,15 @@ required pressure in the same units used by the EPANET model.
 ### `[PIPE_CATALOG]`
 
 Required. Path to the external pipe catalog file. Relative paths are resolved
-from the current working directory, the `.hnx` file directory, or the `.hnx`
+from the current working directory, the `.pno` file directory, or the `.pno`
 file directory using only the catalog file name.
 
 ```ini
 [PIPE_CATALOG]
-example.cat
+example.pnc
 ```
 
-### Pipe Catalog (`.cat`)
+### Pipe Catalog (`.pnc`)
 
 Required. Plain text table with one pipe option per row. The file does not use
 section headers.
@@ -247,6 +236,10 @@ expensive.
 ## Example
 
 ```ini
+[PROJECT]
+application = ppno
+name = Example
+
 [INP]
 ./examples/HAN.inp
 
@@ -254,7 +247,7 @@ expensive.
 Algorithm DE NSGA2
 
 [PIPE_CATALOG]
-example.cat
+example.pnc
 
 [PIPES]
 1    PVC-SDR41
@@ -265,7 +258,7 @@ example.cat
 3    30.0
 ```
 
-`example.cat`:
+`example.pnc`:
 
 ```text
 PVC-SDR41     289.9    130.0     45.73
@@ -292,7 +285,9 @@ that tries to reduce cost while preserving hydraulic feasibility.
 When algorithms are listed in `[OPTIONS]`, PPNO runs them after Stage 1. The
 Stage 1 solution is used as a seed for compatible solvers. Each successful
 candidate is compared against the current best solution, and the final best
-solution is polished again with FLS-H.
+solution is polished again with FLS-H. Before reporting success, PPNO simulates
+the selected design again and checks every pressure constraint; a design whose
+simulation fails or does not converge is never considered feasible.
 
 ## License and Citation
 
@@ -308,48 +303,35 @@ https://github.com/andresgciamtez/ppno
 
 ## Interfaz gráfica
 
-PPNO incluye una interfaz nativa para preparar, validar y ejecutar problemas de
-optimización sin editar manualmente el fichero `.hnx`. La aplicación mantiene el
-flujo de trabajo del programa de consola: el modelo EPANET y el catálogo externo
-siguen siendo las fuentes de datos, y se usa exactamente el mismo motor de
-validación y optimización.
+PPNO incluye una interfaz nativa (`ppno_gui`) para preparar, validar y ejecutar
+problemas sin editar manualmente el fichero `.pno`. La interfaz no importa el
+motor: guarda el proyecto y ejecuta `python -m ppno.cli` como proceso
+independiente con el intérprete de la instalación, y lee los documentos JSON y
+los eventos de progreso que este produce.
 
-La interfaz está pensada para trabajar dentro del entorno Conda de PPNO. En
-Windows, active el entorno, instale el proyecto en modo editable y arranque la
-aplicación:
+Con Pixi:
 
 ```powershell
-conda activate ppno
-python -m pip install -e ".[dev]"
-ppno-gui
+pixi run gui
 ```
 
-También puede iniciarse sin usar el comando instalado:
+O, dentro del entorno instalado: `ppno-gui [proyecto.pno]` o
+`python -m ppno_gui.gui`.
 
-```powershell
-conda activate ppno
-python -m ppno.gui
-```
-
-El uso recomendado es el siguiente:
-
-1. Cree un proyecto nuevo o abra un problema `.hnx` existente.
-2. Seleccione el modelo EPANET `.inp` y el catálogo de tuberías `.cat`. La GUI
-   obtiene del INP los nudos y las tuberías, y muestra las alternativas del
-   catálogo sin modificar ese fichero externo.
+1. Cree un proyecto nuevo o abra un problema `.pno` existente.
+2. Seleccione el modelo EPANET `.inp` y el catálogo de tuberías `.pnc`.
 3. En **Tuberías**, active los conductos que se optimizarán y asigne su grupo de
    catálogo. En **Presiones**, active los nudos de control y defina la presión
    mínima. Se pueden seleccionar varias filas para aplicar valores en bloque.
 4. Marque, si procede, los algoritmos opcionales de la etapa 2. La etapa 1
    (Unit Headloss y FLS-H) se ejecuta siempre.
-5. Guarde y pulse **Validar**. La optimización permanece deshabilitada hasta que
-   PPNO valida el `.hnx`, el INP y el catálogo. Cualquier edición posterior exige
-   validar de nuevo.
-6. Pulse **Optimizar**. El cálculo se ejecuta en segundo plano; las pestañas
-   **Ejecución** y **Solución** muestran respectivamente el registro, el resumen
-   de algoritmos, el coste final y los diámetros seleccionados.
+5. Pulse **Validar**: la interfaz guarda el proyecto y el motor lo valida. Los
+   errores se muestran con su archivo, línea y sección. Cualquier edición, o un
+   cambio externo del `.pno`, el INP o el catálogo, exige validar de nuevo.
+6. Pulse **Optimizar**. La barra muestra la etapa, el algoritmo, las
+   simulaciones y el mejor coste; **Cancelar** detiene el cálculo de forma
+   ordenada. La pestaña **Solución** muestra el resumen de algoritmos, los
+   diámetros seleccionados y la verificación de presiones.
 
-Los resultados `.scn` de las metaheurísticas se generan junto al modelo INP con
-el mismo nombre y formato que en la interfaz de línea de comandos. La GUI no
-crea ni utiliza un entorno virtual independiente: siempre ejecuta PPNO con el
-intérprete del entorno Conda desde el que se inició.
+Cada ejecución se guarda en `<proyecto>_runs/<fecha-hora>/` junto al proyecto:
+`validation.json`, `results.json` y los `.scn` de las metaheurísticas.

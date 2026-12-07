@@ -4,7 +4,7 @@ include NOTICE
 include CITATION.cff
 include pyproject.toml
 
-recursive-include ppno/examples *.ext *.cat *.inp
+recursive-include ppno/examples *.pno *.pnc *.inp
 
 global-exclude __pycache__
 global-exclude *.py[cod]
