@@ -95,20 +95,33 @@ class Project:
     pipes: List[PipeSpec]
     pressures: List[PressureSpec]
     catalog: Dict[str, List[CatalogEntry]] = field(default_factory=dict)
+    # Bytes of the inputs as read for this run, and the EPANET working copy of
+    # the INP made from them (see InputSnapshot).
+    inputs: Optional["InputSnapshot"] = None
+    work_inp_path: Optional[Path] = None
 
     def input_files(self) -> Dict[str, Path]:
         return {"project": self.path, "catalog": self.catalog_path, "inp": self.inp_path}
+
+    @property
+    def epanet_inp_path(self) -> Path:
+        """The INP file EPANET must open: the working copy when there is one."""
+        return self.work_inp_path or self.inp_path
 
 
 # --------------------------------------------------------------------------- text
 
 
 def read_text(path: PathLike) -> str:
+    """Read and decode a text input (see :func:`decode_text`)."""
+    return decode_text(Path(path).read_bytes())
+
+
+def decode_text(raw: bytes) -> str:
     """Decode a text input with BOM-aware UTF-8, UTF-16 and CP1252 fallbacks.
 
     Latin-1 is the final fallback because it never fails to decode.
     """
-    raw = Path(path).read_bytes()
     # UTF-16 is assumed only with a BOM or NUL bytes: almost any byte string
     # decodes as UTF-16, which would silently garble CP1252 text.
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -171,6 +184,47 @@ def sha256_file(path: PathLike) -> str:
     return digest.hexdigest()
 
 
+class InputSnapshot:
+    """The bytes of every input file, read once per run.
+
+    Parsing, SHA-256 fingerprints and the EPANET working copy all use these
+    bytes, so one run never mixes two versions of a file. Paths stay the
+    original ones, which are reported as the provenance of each input.
+    """
+
+    def __init__(self) -> None:
+        self._data: Dict[Path, bytes] = {}
+
+    def read_bytes(self, path: PathLike) -> bytes:
+        key = Path(path).resolve()
+        if key not in self._data:
+            self._data[key] = key.read_bytes()
+        return self._data[key]
+
+    def read_text(self, path: PathLike) -> str:
+        return decode_text(self.read_bytes(path))
+
+    def sha256(self, path: PathLike) -> str:
+        return hashlib.sha256(self.read_bytes(path)).hexdigest()
+
+    def changed(self) -> List[Path]:
+        """Captured files whose content on disk no longer matches the snapshot."""
+        result = []
+        for path, data in self._data.items():
+            try:
+                if path.read_bytes() != data:
+                    result.append(path)
+            except OSError:
+                result.append(path)
+        return result
+
+    def write_copy(self, path: PathLike, folder: PathLike) -> Path:
+        """Write the captured bytes of ``path`` into ``folder``; return the copy."""
+        target = Path(folder) / Path(path).name
+        target.write_bytes(self.read_bytes(path))
+        return target
+
+
 def resolve_reference(reference: str, project_path: Path) -> Path:
     """Resolve a file reference from a project.
 
@@ -189,7 +243,8 @@ def resolve_reference(reference: str, project_path: Path) -> Path:
 # ------------------------------------------------------------------------ catalog
 
 
-def read_catalog(path: PathLike) -> Tuple[Dict[str, List[CatalogEntry]], List[Issue]]:
+def read_catalog(path: PathLike, snapshot: Optional[InputSnapshot] = None
+                 ) -> Tuple[Dict[str, List[CatalogEntry]], List[Issue]]:
     """Read a ``.pnc`` catalog: exactly four columns per row.
 
     Groups keep file order; diameters must increase strictly within a group.
@@ -202,7 +257,12 @@ def read_catalog(path: PathLike) -> Tuple[Dict[str, List[CatalogEntry]], List[Is
     def error(code: str, message: str, line: int, entity: Optional[str] = None) -> None:
         issues.append(Issue("error", code, message, name, None, line, entity))
 
-    for number, raw in enumerate(read_text(path).splitlines(), 1):
+    try:
+        text = (snapshot or InputSnapshot()).read_text(path)
+    except OSError as exc:
+        issues.append(Issue("error", "file_unreadable", f"Cannot read the catalog: {exc}", name))
+        return groups, issues
+    for number, raw in enumerate(text.splitlines(), 1):
         data = strip_comment(raw)
         if not data:
             continue
@@ -267,15 +327,19 @@ def read_catalog(path: PathLike) -> Tuple[Dict[str, List[CatalogEntry]], List[Is
 # ------------------------------------------------------------------------ project
 
 
-def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[Optional[Project], List[Issue]]:
+def load_project(path: PathLike, algorithm_names: Sequence[str] = (),
+                 snapshot: Optional[InputSnapshot] = None) -> Tuple[Optional[Project], List[Issue]]:
     """Read a ``.pno`` project and its catalog and check their structure.
 
     Hydraulic consistency (IDs present in the INP model) is checked separately
     by :mod:`ppno.hydraulic`. ``algorithm_names`` lists the accepted
     ``[OPTIONS]`` algorithm names; an empty sequence skips that check.
+    Every input (project, catalog and INP) is read once into ``snapshot``;
+    a file that changes while the inputs are captured is an error.
 
     Returns the project (``None`` if errors prevent building it) and all issues.
     """
+    snapshot = snapshot if snapshot is not None else InputSnapshot()
     path = Path(path)
     name = str(path)
     issues: List[Issue] = []
@@ -295,7 +359,11 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
         error("file_not_found", "Project file not found")
         return None, issues
 
-    sections, orphans = parse_sections(read_text(path))
+    try:
+        sections, orphans = parse_sections(snapshot.read_text(path))
+    except OSError as exc:
+        error("file_unreadable", f"Cannot read the project file: {exc}")
+        return None, issues
     for line, _ in orphans:
         error("orphan_line", "Data line outside any section", line=line)
     for section in sections:
@@ -324,6 +392,11 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
         if not resolved.is_file():
             error("file_not_found", f"File not found: {raw}", section, line)
             return None
+        try:
+            snapshot.read_bytes(resolved)
+        except OSError as exc:
+            error("file_unreadable", f"Cannot read {raw}: {exc}", section, line)
+            return None
         return resolved
 
     inp_path = single_file("INP", ".inp")
@@ -348,7 +421,7 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
     # Catalog
     catalog: Dict[str, List[CatalogEntry]] = {}
     if catalog_path is not None:
-        catalog, catalog_issues = read_catalog(catalog_path)
+        catalog, catalog_issues = read_catalog(catalog_path, snapshot)
         issues.extend(catalog_issues)
 
     # [PIPES]
@@ -398,6 +471,11 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
     if not pressures and not any(i.section == "PRESSURES" for i in issues):
         error("missing_section", "Section [PRESSURES] must list at least one node", "PRESSURES")
 
+    for changed in snapshot.changed():
+        issues.append(Issue("error", "input_changed",
+                            "The file changed while the inputs were being read; run again",
+                            str(changed)))
+
     if any(issue.is_error for issue in issues) or inp_path is None or catalog_path is None:
         return None, issues
     used = {pipe.group for pipe in pipes}
@@ -411,5 +489,6 @@ def load_project(path: PathLike, algorithm_names: Sequence[str] = ()) -> Tuple[O
         pipes=pipes,
         pressures=pressures,
         catalog={group: entries for group, entries in catalog.items() if group in used},
+        inputs=snapshot,
     )
     return project, issues

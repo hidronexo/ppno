@@ -18,19 +18,20 @@ import json
 import logging
 import math
 import sys
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, TextIO
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, TextIO, Tuple
 
 import numpy as np
 
 from . import __version__, solvers
 from .hydraulic import HydraulicError, HydraulicModel
 from .optimizer import OptimizationResult, Optimizer, OptimizerSettings
-from .project import Issue, Project, load_project, sha256_file
+from .project import InputSnapshot, Issue, Project, load_project
 from .solvers import SolverSettings
 
 logger = logging.getLogger("ppno.cli")
@@ -183,13 +184,21 @@ def configuration(project: Optional[Project], settings: OptimizerSettings) -> Di
     }
 
 
-def fingerprint(project_path: Path, project: Optional[Project], config: Dict[str, Any]) -> Dict[str, Any]:
-    """SHA-256 of every input file and of the effective configuration."""
+def fingerprint(project_path: Path, project: Optional[Project], config: Dict[str, Any],
+                snapshot: InputSnapshot) -> Dict[str, Any]:
+    """SHA-256 of every input, computed on the bytes this run used, and of the configuration.
+
+    ``path`` is the original location of each input (its provenance).
+    """
     files: Dict[str, Path] = project.input_files() if project else {"project": project_path}
-    inputs = {
-        role: {"path": str(path), "sha256": sha256_file(path) if path.is_file() else None}
-        for role, path in files.items()
-    }
+
+    def digest(path: Path) -> Optional[str]:
+        try:
+            return snapshot.sha256(path)
+        except OSError:
+            return None
+
+    inputs = {role: {"path": str(path), "sha256": digest(path)} for role, path in files.items()}
     config_hash = _sha256_text(dumps(config, indent=None))
     return {"inputs": inputs, "configuration_sha256": config_hash}
 
@@ -200,12 +209,26 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def validate_project(path: Path, settings: OptimizerSettings) -> Dict[str, Any]:
-    """Structural and hydraulic validation. Returns the validation document."""
+def validate_project(path: Path, settings: OptimizerSettings,
+                     workdir: Path) -> Tuple[Dict[str, Any], Optional[Project]]:
+    """Structural and hydraulic validation.
+
+    Every input is read once; EPANET opens a working copy of the INP written
+    in ``workdir`` from those bytes. Returns the validation document and, when
+    it is valid, the project ready to be optimized with the same inputs.
+    """
     issues: List[Issue] = []
-    project, parse_issues = load_project(path, solvers.ALGORITHMS)
+    snapshot = InputSnapshot()
+    project, parse_issues = load_project(path, solvers.ALGORITHMS, snapshot)
     issues.extend(parse_issues)
     summary: Dict[str, Any] = {}
+    if project is not None:
+        try:
+            project.work_inp_path = snapshot.write_copy(project.inp_path, workdir)
+        except OSError as exc:
+            issues.append(Issue("error", "work_copy", f"Cannot create the working copy of the INP: {exc}",
+                                str(project.inp_path), "INP"))
+            project = None
     if project is not None:
         for name in project.algorithms:
             reason = solvers.availability(name)
@@ -239,35 +262,50 @@ def validate_project(path: Path, settings: OptimizerSettings) -> Dict[str, Any]:
         "status": "valid" if valid else "invalid",
         "project": {"path": str(Path(path).resolve()), "name": project.name if project else None,
                     "title": project.title if project else None},
-        **fingerprint(Path(path).resolve(), project, config),
+        **fingerprint(Path(path).resolve(), project, config, snapshot),
         "configuration": config,
         "summary": summary,
         "issues": [issue.to_dict() for issue in issues],
     }
-    return document
+    return document, project if valid else None
 
 
-def compare_validation(previous: Dict[str, Any], current: Dict[str, Any]) -> List[Issue]:
-    """Return issues if a previous validation does not match the current inputs."""
+def compare_validation(previous: Any, current: Dict[str, Any]) -> List[Issue]:
+    """Return issues if a previous validation is malformed or does not match the current inputs."""
     issues: List[Issue] = []
 
     def mismatch(message: str) -> None:
         issues.append(Issue("error", "validation_mismatch", message))
 
+    if not isinstance(previous, dict):
+        mismatch("The validation file must contain a JSON object")
+        return issues
     if previous.get("contract") != VALIDATION_CONTRACT:
         mismatch("The validation file is not a PPNO validation document")
         return issues
-    if str(previous.get("contract_version", "")).split(".")[0] != CONTRACT_VERSION.split(".")[0]:
-        mismatch(f"Incompatible validation contract version {previous.get('contract_version')}")
+    version = previous.get("contract_version")
+    if not isinstance(version, str) or version.split(".")[0] != CONTRACT_VERSION.split(".")[0]:
+        mismatch(f"Incompatible validation contract version {version!r}")
+        return issues
     if previous.get("engine_version") != __version__:
         mismatch(f"Validation made with engine {previous.get('engine_version')}, running {__version__}")
     if previous.get("status") != "valid":
         mismatch("The previous validation was not successful")
-    old_inputs = previous.get("inputs", {})
-    for role, data in current["inputs"].items():
-        if old_inputs.get(role, {}).get("sha256") != data["sha256"]:
-            mismatch(f"The {role} file changed after validation: {data['path']}")
-    if previous.get("configuration_sha256") != current["configuration_sha256"]:
+    old_inputs = previous.get("inputs")
+    if not isinstance(old_inputs, dict):
+        mismatch("The validation file has no valid 'inputs' section")
+    else:
+        for role, data in current["inputs"].items():
+            old = old_inputs.get(role)
+            old_hash = old.get("sha256") if isinstance(old, dict) else None
+            if not isinstance(old_hash, str) or not old_hash:
+                mismatch(f"The validation file has no fingerprint for the {role} file")
+            elif old_hash != data["sha256"]:
+                mismatch(f"The {role} file changed after validation: {data['path']}")
+    old_config = previous.get("configuration_sha256")
+    if not isinstance(old_config, str) or not old_config:
+        mismatch("The validation file has no configuration fingerprint")
+    elif old_config != current["configuration_sha256"]:
         mismatch("The effective configuration changed after validation")
     return issues
 
@@ -343,7 +381,8 @@ def write_scn(path: Path, algorithm: str, rows: Sequence[Dict[str, Any]]) -> Non
 
 
 def command_validate(args: argparse.Namespace) -> int:
-    document = validate_project(Path(args.project), settings_from_args(args))
+    with tempfile.TemporaryDirectory(prefix="ppno-") as workdir:
+        document, _ = validate_project(Path(args.project), settings_from_args(args), Path(workdir))
     for issue in document["issues"]:
         logger.log(logging.ERROR if issue["severity"] == "error" else logging.WARNING,
                    "%s", Issue(**issue))
@@ -358,6 +397,11 @@ def command_validate(args: argparse.Namespace) -> int:
 
 
 def command_solve(args: argparse.Namespace) -> int:
+    with tempfile.TemporaryDirectory(prefix="ppno-") as workdir:
+        return _solve(args, Path(workdir))
+
+
+def _solve(args: argparse.Namespace, workdir: Path) -> int:
     run_id = uuid.uuid4().hex
     started = utc_now()
     events = EventWriter(sys.stdout if args.progress == "jsonl" else None, run_id)
@@ -392,7 +436,7 @@ def command_solve(args: argparse.Namespace) -> int:
                cost=(document["solution"] or {}).get("cost"))
         return code
 
-    validation = validate_project(Path(args.project), settings)
+    validation, project = validate_project(Path(args.project), settings, workdir)
     diagnostics = list(validation["issues"])
     if args.validation:
         try:
@@ -406,14 +450,12 @@ def command_solve(args: argparse.Namespace) -> int:
             for issue in mismatches:
                 logger.error("%s", issue)
             return finish(results_document(run_id, started, validation, "invalid", None, None, diagnostics))
-    if validation["status"] != "valid":
+    if validation["status"] != "valid" or project is None:
         for issue in validation["issues"]:
             if issue["severity"] == "error":
                 logger.error("%s", Issue(**issue))
         return finish(results_document(run_id, started, validation, "invalid", None, None, diagnostics))
 
-    project, _ = load_project(Path(args.project), solvers.ALGORITHMS)
-    assert project is not None
     result: Optional[OptimizationResult] = None
     model: Optional[HydraulicModel] = None
     try:

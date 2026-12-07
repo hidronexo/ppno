@@ -88,7 +88,7 @@ class HydraulicModel:
     def _open(self) -> None:
         et = self.et
         try:
-            et.ENopen(str(self.project.inp_path), os.devnull)
+            et.ENopen(str(self.project.epanet_inp_path), os.devnull)
             self._file_open = True
             et.ENopenH()
             self._hydraulics_open = True

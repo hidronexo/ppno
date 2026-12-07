@@ -161,3 +161,50 @@ def test_title_is_optional(small_project):
     project, issues = load_project(small_project, ALGORITHMS)
     assert project is not None and not codes(issues)
     assert project.name == "case" and project.title == ""
+
+
+def test_unreadable_inputs_are_reported(small_project, monkeypatch):
+    from ppno import project as module
+
+    real_read = module.InputSnapshot.read_bytes
+
+    def deny(self, path):
+        if Path(path).suffix in (".pnc", ".inp"):
+            raise PermissionError("access denied")
+        return real_read(self, path)
+
+    monkeypatch.setattr(module.InputSnapshot, "read_bytes", deny)
+    project, issues = load_project(small_project, ALGORITHMS)
+    assert project is None
+    unreadable = {(i.code, i.section) for i in issues}
+    assert ("file_unreadable", "INP") in unreadable and ("file_unreadable", "PIPE_CATALOG") in unreadable
+
+
+def test_unreadable_project_file(small_project, monkeypatch):
+    from ppno import project as module
+
+    def deny(self, path):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(module.InputSnapshot, "read_bytes", deny)
+    project, issues = load_project(small_project, ALGORITHMS)
+    assert project is None and codes(issues) == ["file_unreadable"]
+
+
+def test_snapshot_hashes_the_bytes_it_returns(tmp_path):
+    import hashlib
+
+    from ppno.project import InputSnapshot
+
+    path = tmp_path / "a.inp"
+    path.write_bytes(b"first")
+    snapshot = InputSnapshot()
+    assert snapshot.read_bytes(path) == b"first"
+    path.write_bytes(b"second")
+    assert snapshot.read_bytes(path) == b"first"
+    assert snapshot.sha256(path) == hashlib.sha256(b"first").hexdigest()
+    assert snapshot.changed() == [path.resolve()]
+    work = tmp_path / "work"
+    work.mkdir()
+    copy = snapshot.write_copy(path, work)
+    assert copy == work / "a.inp" and copy.read_bytes() == b"first"

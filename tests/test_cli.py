@@ -197,3 +197,79 @@ def test_solve_never_leaves_results_of_an_earlier_run(small_project, tmp_path, c
     assert cli.main(["solve", str(small_project), "--output", str(blocked), "--progress", "jsonl"]) == 1
     last = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert last["type"] == "finished" and last["status"] == "error"
+
+
+@pytest.mark.parametrize("content", [
+    "[1, 2]",                                                    # root is not an object
+    '"text"',
+    '{"contract": "ppno.validation", "contract_version": 1}',   # version of the wrong type
+    '{"contract": "ppno.validation", "contract_version": "9.0"}',
+    "VALID_WITH_BAD_INPUTS",                                     # inputs is not an object
+    "VALID_WITHOUT_HASHES",                                      # fingerprints are missing
+])
+def test_malformed_validation_is_invalid_without_traceback(small_project, tmp_path, content):
+    validation = tmp_path / "v.json"
+    if content.startswith("VALID"):
+        assert cli.main(["validate", str(small_project), "--output", str(validation)]) == 0
+        document = json.loads(validation.read_text(encoding="utf-8"))
+        if content == "VALID_WITH_BAD_INPUTS":
+            document["inputs"] = ["project"]
+        else:
+            for data in document["inputs"].values():
+                data.pop("sha256")
+            document.pop("configuration_sha256")
+        content = json.dumps(document)
+    validation.write_text(content, encoding="utf-8")
+    results = tmp_path / "r.json"
+    done = engine("solve", small_project, "--validation", validation, "--output", results)
+    assert done.returncode == cli.EXIT_INVALID, done.stderr
+    assert "Traceback" not in done.stderr
+    doc = strict_load(results)
+    assert doc["status"] == "invalid"
+    assert any(d["code"] == "validation_mismatch" for d in doc["diagnostics"])
+
+
+def test_solve_uses_one_snapshot_of_the_inputs(small_project, tmp_path, monkeypatch):
+    """The project is read once, EPANET opens a working copy and the results
+    identify exactly the bytes that were used."""
+    import hashlib
+
+    from ppno import hydraulic, project
+
+    loads = []
+    real_load = project.load_project
+    monkeypatch.setattr(cli, "load_project", lambda *a, **k: loads.append(a) or real_load(*a, **k))
+    opened = []
+    real_open = hydraulic.HydraulicModel._open
+    monkeypatch.setattr(hydraulic.HydraulicModel, "_open",
+                        lambda self: opened.append(self.project.epanet_inp_path) or real_open(self))
+    out = tmp_path / "r.json"
+    assert cli.main(["solve", str(small_project), "--output", str(out)]) == 0
+    assert len(loads) == 1
+    inp = small_project.parent / "HAN.inp"
+    assert opened and all(path != inp and path.name == "HAN.inp" for path in opened)
+    doc = strict_load(out)
+    for role, path in {"project": small_project, "catalog": small_project.parent / "pipes.pnc",
+                       "inp": inp}.items():
+        assert doc["inputs"][role]["path"] == str(path.resolve())
+        assert doc["inputs"][role]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_input_changed_while_reading_aborts(small_project, tmp_path, monkeypatch):
+    from ppno import project
+
+    catalog = small_project.parent / "pipes.pnc"
+    real_read = project.InputSnapshot.read_bytes
+
+    def read_then_edit(self, path):
+        data = real_read(self, path)
+        if Path(path).name == "pipes.pnc" and data == catalog.read_bytes():
+            catalog.write_bytes(data + b"; edited while reading" + bytes([10]))
+        return data
+
+    monkeypatch.setattr(project.InputSnapshot, "read_bytes", read_then_edit)
+    out = tmp_path / "r.json"
+    assert cli.main(["solve", str(small_project), "--output", str(out)]) == cli.EXIT_INVALID
+    doc = strict_load(out)
+    changed = [d for d in doc["diagnostics"] if d["code"] == "input_changed"]
+    assert changed and changed[0]["file"] == str(catalog.resolve())
