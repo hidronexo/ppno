@@ -387,7 +387,7 @@ read or written successfully.
 ## Engine Contract
 
 All contracts are version `1.1`; consumers must reject documents whose major
-version differs. Version 1.1 adds `optimization_s` to the results,
+version differs. Version 1.1 adds `optimization_s` and the attempt `error` to the results,
 `stage_elapsed_s` to progress events, makes `elapsed_s` the total run time
 everywhere and computes `min_cost`/`max_cost` from catalog prices.
 
@@ -442,7 +442,7 @@ file could not be written; the result is kept).
                    "nodes": [{"node": "2", "min_pressure": 30.0,
                               "min_computed_pressure": 97.1, "deficit": -67.1}]},
   "attempts": [{"algorithm": "UH", "attempt": 1, "success": true, "time_s": 0.2,
-                "simulations": 520, "cost": 7889153.8}],
+                "simulations": 520, "cost": 7889153.8, "error": null}],
   "algorithms": {"UH": {"attempts": 1, "successes": 1, "time_s": 0.2, "simulations": 520,
                         "best_cost": 7889153.8}},
   "diagnostics": [ … issues … ],
@@ -451,7 +451,8 @@ file could not be written; the result is kept).
 ```
 
 `status` is `success`, `infeasible`, `cancelled`, `invalid` or `error`.
-`elapsed_s` is the total run time (validation, optimization and exports, on
+An attempt's `error` names the solver failure that ended its algorithm
+(`null` otherwise). `elapsed_s` is the total run time (validation, optimization and exports, on
 the same clock as the events); `optimization_s` is the optimizer alone, or
 `null` if it did not run.
 `solution` and `verification` are `null` when there is no verified design; a
