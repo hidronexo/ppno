@@ -6,9 +6,9 @@ Commands::
     ppno solve PROJECT.pno [--validation validation.json] [--output results.json]
                            [--progress jsonl] [--stdin-control]
 
-See ``docs/cli.md`` for the file contracts, events and exit codes. With
-``--progress jsonl`` stdout carries only JSON Lines events; logs always go to
-stderr.
+See the "Engine Contract" section of README.md for the file contracts, events
+and exit codes. With ``--progress jsonl`` stdout carries only JSON Lines
+events; logs always go to stderr.
 """
 
 from __future__ import annotations
