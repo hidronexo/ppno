@@ -181,3 +181,19 @@ def test_failed_export_keeps_the_result(examples, tmp_path):
     assert code == 0 and document["status"] == "success"
     assert document["exports"] == []
     assert any(item["code"] == "export_failed" for item in document["diagnostics"])
+
+
+def test_solve_never_leaves_results_of_an_earlier_run(small_project, tmp_path, capsys):
+    out = tmp_path / "r.json"
+    out.write_text('{"run_id": "old"}', encoding="utf-8")
+    small_project.write_text(small_project.read_text(encoding="utf-8").replace("3 A", "999 A"),
+                             encoding="utf-8")
+    assert cli.main(["solve", str(small_project), "--output", str(out), "--progress", "jsonl"]) == 3
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert strict_load(out)["run_id"] == events[0]["run_id"] != "old"
+
+    blocked = tmp_path / "folder"
+    blocked.mkdir()  # the output path cannot be removed or replaced
+    assert cli.main(["solve", str(small_project), "--output", str(blocked), "--progress", "jsonl"]) == 1
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert last["type"] == "finished" and last["status"] == "error"

@@ -30,6 +30,9 @@ logger = logging.getLogger("ppno_ui")
 
 ALGORITHMS = ("DE", "DA", "NSGA2", "MOEAD", "MACO", "PSO")
 CONTRACT_MAJOR = "1"
+RESULTS_CONTRACT = "ppno.results"
+VALIDATION_CONTRACT = "ppno.validation"
+STATUS_EXIT_CODES = {"success": 0, "error": 1, "invalid": 3, "infeasible": 4, "cancelled": 5}
 EXIT_MESSAGES = {
     0: "Optimización finalizada correctamente.",
     1: "El motor terminó con un error.",
@@ -318,13 +321,46 @@ def engine_command(*arguments: str) -> List[str]:
 
 
 def run_directory(project: Path) -> Path:
+    """Create and return a new, empty folder for one engine run."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    folder = project.parent / f"{project.stem}_runs" / stamp
+    base = project.parent / f"{project.stem}_runs"
+    base.mkdir(parents=True, exist_ok=True)
     suffix = 1
-    while folder.exists():
-        suffix += 1
-        folder = project.parent / f"{project.stem}_runs" / f"{stamp}-{suffix}"
-    return folder
+    while True:
+        folder = base / (stamp if suffix == 1 else f"{stamp}-{suffix}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            suffix += 1
+
+
+def check_results(document: Dict[str, Any], exit_code: int, run_id: Optional[str],
+                  finished: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return why ``document`` is not the result of this run, or ``None``.
+
+    The document must come from the run that announced ``run_id`` and agree
+    with the process exit code and with the final ``finished`` event.
+    """
+    if document.get("contract") != RESULTS_CONTRACT:
+        return "El archivo no es un documento de resultados de PPNO."
+    if str(document.get("contract_version", "")).split(".")[0] != CONTRACT_MAJOR:
+        return f"Versión de contrato no admitida: {document.get('contract_version')}"
+    if not run_id:
+        return "El motor no comunicó el identificador de la ejecución."
+    if document.get("run_id") != run_id:
+        return "El resultado pertenece a otra ejecución."
+    status = document.get("status")
+    if status not in STATUS_EXIT_CODES:
+        return f"Estado de resultado desconocido: {status}"
+    if document.get("exit_code") != exit_code or STATUS_EXIT_CODES[status] != exit_code:
+        return (f"El resultado ({status}, código {document.get('exit_code')}) no coincide "
+                f"con el código de salida del motor ({exit_code}).")
+    if finished is None:
+        return "El motor terminó sin emitir el evento final."
+    if finished.get("status") != status or finished.get("exit_code") != exit_code:
+        return "El evento final del motor no coincide con el resultado."
+    return None
 
 
 class EngineProcess:
@@ -441,6 +477,7 @@ class ProjectEditor:
         self.run_dir: Optional[Path] = None
         self.results_path: Optional[Path] = None
         self.finished_event: Optional[Dict[str, Any]] = None
+        self.run_id: Optional[str] = None
         self.events: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
         self.inp_path: Optional[Path] = None
         self.catalog_path: Optional[Path] = None
@@ -968,6 +1005,7 @@ class ProjectEditor:
         assert self.path is not None
         self.engine_mode = mode
         self.finished_event = None
+        self.run_id = None
         try:
             self.engine = EngineProcess(engine_command(*arguments), self.events, cwd=self.path.parent)
         except OSError as exc:
@@ -999,7 +1037,13 @@ class ProjectEditor:
                 "Validación caducada", "El proyecto, el INP o el catálogo han cambiado. Valide de nuevo."
             )
             return
-        assert self.run_dir is not None
+        # Every calculation gets its own folder, even when the validation is reused,
+        # so a result from an earlier run can never be read as the current one.
+        try:
+            self.run_dir = run_directory(self.path)
+        except OSError as exc:
+            messagebox.showerror("No se pudo preparar la ejecución", str(exc))
+            return
         self.results_path = self.run_dir / "results.json"
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
@@ -1061,6 +1105,11 @@ class ProjectEditor:
 
     def _handle_event(self, event: Dict[str, Any]) -> None:
         kind = event.get("type")
+        if kind == "started" and self.run_id is None:
+            self.run_id = str(event.get("run_id") or "") or None
+        if not self.run_id or event.get("run_id") != self.run_id:
+            self._append_log(f"Evento ignorado de otra ejecución: {kind}")
+            return
         if kind == "stage_started":
             stage = STAGES.get(str(event.get("stage")), str(event.get("stage")))
             self.progress_text.set(f"{stage} · {event.get('algorithm')} (intento {event.get('attempt', 1)})")
@@ -1081,6 +1130,10 @@ class ProjectEditor:
         try:
             assert self.validation_path is not None
             document = load_json(self.validation_path)
+            if document.get("contract") != VALIDATION_CONTRACT:
+                raise ValueError("El archivo no es un documento de validación de PPNO.")
+            if (document.get("status") == "valid") != (exit_code == 0):
+                raise ValueError(f"El estado {document.get('status')!r} no coincide con el código {exit_code}.")
         except Exception as exc:
             self.invalidate()
             self.status.set("La validación no se pudo completar.")
@@ -1118,25 +1171,22 @@ class ProjectEditor:
         self.progress_text.set("")
         self.run_button.configure(state="normal" if self.validated_fingerprint else "disabled")
         document: Optional[Dict[str, Any]] = None
-        error = ""
         try:
             assert self.results_path is not None
             document = load_json(self.results_path)
+            problem = check_results(document, exit_code, self.run_id, self.finished_event)
         except Exception as exc:
-            error = str(exc)
-        if document is None:
+            problem = f"No se pudo leer el resultado: {exc}"
+        if document is None or problem is not None:
             self.cost_text.set("Optimización sin resultado")
             self.status.set(EXIT_MESSAGES.get(exit_code, f"El motor terminó con código {exit_code}."))
+            self._append_log(f"Resultado descartado: {problem}")
             messagebox.showerror(
                 "Error de optimización",
-                f"{EXIT_MESSAGES.get(exit_code, 'Error')}\nNo se pudo leer el resultado: {error}",
+                f"{EXIT_MESSAGES.get(exit_code, 'Error')}\n{problem}\n\n"
+                "Los resultados anteriores se conservan en sus carpetas, pero no se muestran.",
             )
             return
-        if document.get("exit_code") != exit_code:
-            self._append_log(
-                f"Aviso: el código de salida ({exit_code}) no coincide con el resultado "
-                f"({document.get('exit_code')})."
-            )
         self._show_document(document)
         status = document.get("status")
         self.status.set(EXIT_MESSAGES.get(exit_code, str(status)))

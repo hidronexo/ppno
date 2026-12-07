@@ -272,3 +272,100 @@ def test_package_runs_as_module():
     import importlib.util
 
     assert importlib.util.find_spec("ppno_ui.__main__") is not None
+
+
+# ------------------------------------------------------- results of this run only
+
+
+def results_doc(run_id="run-1", status="success", exit_code=0):
+    return {"contract": "ppno.results", "contract_version": "1.0", "run_id": run_id,
+            "status": status, "exit_code": exit_code}
+
+
+def test_check_results_accepts_only_the_current_run():
+    finished = {"type": "finished", "status": "success", "exit_code": 0}
+    assert gui.check_results(results_doc(), 0, "run-1", finished) is None
+    cancelled = {"type": "finished", "status": "cancelled", "exit_code": 5}
+    assert gui.check_results(results_doc(status="cancelled", exit_code=5), 5, "run-1", cancelled) is None
+    rejected = [
+        (results_doc(run_id="old"), 0, "run-1", finished),                     # stale document
+        (results_doc(), 0, None, finished),                                     # run id never announced
+        ({**results_doc(), "contract": "ppno.validation"}, 0, "run-1", finished),
+        ({**results_doc(), "contract_version": "2.0"}, 0, "run-1", finished),
+        (results_doc(), 1, "run-1", finished),                                  # exit code disagrees
+        (results_doc(status="success", exit_code=4), 4, "run-1", finished),     # status disagrees
+        (results_doc(), 0, "run-1", None),                                      # no final event
+        (results_doc(), 0, "run-1", {"status": "error", "exit_code": 0}),       # event disagrees
+        (results_doc(status="weird"), 0, "run-1", finished),
+    ]
+    for document, code, run_id, event in rejected:
+        assert gui.check_results(document, code, run_id, event) is not None, document
+
+
+def test_run_directory_is_new_every_time(tmp_path):
+    project = tmp_path / "case.pno"
+    folders = {gui.run_directory(project) for _ in range(3)}
+    assert len(folders) == 3 and all(folder.is_dir() for folder in folders)
+
+
+FAKE_ENGINE = '''
+import json, shutil, sys, time
+from pathlib import Path
+
+MODE = {mode!r}
+PREVIOUS = {previous!r}
+args = sys.argv[1:]
+output = Path(args[args.index("--output") + 1])
+
+
+def event(kind, **data):
+    print(json.dumps({{"contract": "ppno.events", "contract_version": "1.0",
+                      "run_id": "current-run", "type": kind, **data}}), flush=True)
+
+
+event("started")
+if MODE == "stale":  # an old results file appears where this run writes
+    output.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PREVIOUS, output)
+    event("finished", status="success", exit_code=0)
+    sys.exit(0)
+if MODE == "fail_before_write":
+    sys.exit(1)
+time.sleep(600)  # "hang": ignores cancellation until it is killed
+'''
+
+
+def test_previous_results_are_never_shown_as_current(editor, examples, monkeypatch, tmp_path):
+    editor.load(examples / "example_2.pno")
+    editor.validate()
+    wait_engine(editor)
+    editor.optimize()
+    wait_engine(editor)
+    first = editor.results_path
+    assert first is not None and first.is_file() and editor.solution_tree.get_children()
+
+    editor.optimize()  # repeat with the same validation: new folder, new result
+    wait_engine(editor)
+    second = editor.results_path
+    assert second is not None and second.is_file() and second.parent != first.parent
+    assert editor.solution_tree.get_children()
+
+    monkeypatch.setattr(gui, "CANCEL_GRACE_MS", 200)
+    for mode in ("stale", "fail_before_write", "hang"):
+        script = tmp_path / f"fake_{mode}.py"
+        script.write_text(FAKE_ENGINE.format(mode=mode, previous=str(first)), encoding="utf-8")
+        monkeypatch.setattr(gui, "engine_command", lambda *a, s=script: [sys.executable, str(s), *a])
+        editor.optimize()
+        if mode == "hang":
+            end = time.monotonic() + 30
+            while editor.run_id is None and time.monotonic() < end:
+                editor.root.update()
+                time.sleep(0.02)
+            editor.cancel()
+        wait_engine(editor, timeout=60)
+        assert editor.results_path is not None and editor.results_path.parent not in (first.parent, second.parent)
+        assert not editor.solution_tree.get_children(), mode
+        assert not editor.summary_tree.get_children(), mode
+        assert editor.cost_text.get() == "Optimización sin resultado", mode
+        assert editor.messages[-1][0] == "showerror", mode
+    assert first.is_file() and second.is_file()  # earlier runs stay as history

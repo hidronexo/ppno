@@ -368,6 +368,15 @@ def command_solve(args: argparse.Namespace) -> int:
     output = Path(args.output) if args.output else None
     events("started", project=str(Path(args.project).resolve()), output=output,
            engine_version=__version__)
+    if output is not None:
+        # Never leave a results file of an earlier run where this run writes.
+        try:
+            output.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.error("Could not remove the previous results %s: %s", output, exc)
+            events("finished", status="error", exit_code=EXIT_ERROR, output=None,
+                   message=f"Previous results could not be removed: {exc}")
+            return EXIT_ERROR
 
     def finish(document: Dict[str, Any]) -> int:
         code = int(document["exit_code"])
