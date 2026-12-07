@@ -51,6 +51,7 @@ class Attempt:
     time_s: float
     simulations: int
     cost: Optional[float]
+    error: Optional[str] = None
 
 
 @dataclass
@@ -347,10 +348,18 @@ class Optimizer:
                             name, number, self.settings.max_retries, best_cost)
                 self.evaluator.begin("global", name, number)
                 start = perf_counter()
+                permanent = False
+                error: Optional[str] = None
                 try:
                     solution = solvers.run(name, self.evaluator, best_x, self.settings.solver)
                 except Cancelled:
                     raise
+                except solvers.SolverFailed as exc:
+                    if self.evaluator.cancel_requested:
+                        raise Cancelled() from None
+                    # Retrying would repeat the same error: keep what it found and move on.
+                    logger.error("%s; it will not be retried", exc)
+                    solution, permanent, error = exc.best, True, str(exc)
                 except Exception:
                     if self.evaluator.cancel_requested:
                         raise Cancelled() from None
@@ -360,10 +369,14 @@ class Optimizer:
                     check = self.evaluator.evaluate(solution)
                     cost = check.cost if check.feasible else None
                 attempt = Attempt(name, number, cost is not None, perf_counter() - start,
-                                  self.evaluator.stage_simulations, cost)
+                                  self.evaluator.stage_simulations, cost, error)
                 result.attempts.append(attempt)
                 self._finish_stage(attempt)
+                # Without free variables every attempt would evaluate the same design.
+                last = permanent or len(solvers.free_variables(self.evaluator)) == 0
                 if solution is None or cost is None:
+                    if last:
+                        break
                     continue
                 if algorithm_best is None or cost < algorithm_best[0]:
                     algorithm_best = (cost, solution.copy())
@@ -372,7 +385,7 @@ class Optimizer:
                     best_cost, best_name, best_x = cost, name, solution.copy()
                 else:
                     logger.info("[DISCARDED] %s cost %.2f does not improve %.2f", name, cost, best_cost)
-                if cost < entry_cost:
+                if cost < entry_cost or last:
                     break
             if algorithm_best is not None:
                 result.algorithm_solutions[name] = algorithm_best[1]

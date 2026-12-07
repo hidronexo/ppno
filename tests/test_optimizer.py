@@ -100,3 +100,22 @@ def test_failed_first_simulation_enlarges_all_pipes(small_project, monkeypatch):
         monkeypatch.setattr(model, "evaluate", flaky)
         result = Optimizer(model, [], OptimizerSettings(refiner_iterations=1)).run()
         assert result.status == "success"
+
+
+
+def test_failed_solver_is_not_retried_and_its_best_is_kept(small_project, monkeypatch):
+    calls = []
+
+    def failing(name, problem, initial_x, settings):
+        calls.append(name)
+        raise solvers.SolverFailed(f"{name} failed: bad settings", initial_x.copy())
+
+    monkeypatch.setattr(solvers, "run", failing)
+    project, _ = load_project(small_project, solvers.ALGORITHMS)
+    with HydraulicModel(project) as model:
+        settings = OptimizerSettings(max_retries=3, refiner_iterations=2)
+        result = Optimizer(model, ["DE"], settings).run()
+    assert calls == ["DE"]
+    attempt = next(a for a in result.attempts if a.algorithm == "DE")
+    assert attempt.error and "bad settings" in attempt.error and attempt.success
+    assert result.status == "success"

@@ -4,12 +4,20 @@ The adapters only need a :class:`SearchProblem`: bounds plus an ``evaluate``
 method that returns a :class:`ppno.hydraulic.Evaluation`. Optional libraries
 are imported when an algorithm is used, so a missing library is reported
 before its stage starts instead of when PPNO is imported.
+
+Each attempt works on the free variables only (pipes with more than one
+catalog alternative) and has a single time budget that also covers the
+solver's initialization. The budget is checked before every evaluation and
+before every PyGMO evolution; a native call already running (an EPANET
+simulation or a PyGMO ``evolve``) is not interrupted, so a stop can arrive
+late by the length of that call.
 """
 
 from __future__ import annotations
 
 import importlib
 import logging
+import math
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
@@ -46,6 +54,17 @@ class SolverUnavailable(RuntimeError):
     """The library required by an algorithm is not installed."""
 
 
+class SolverFailed(RuntimeError):
+    """A solver stopped on an error that a retry would repeat.
+
+    ``best`` is the best feasible design it evaluated before failing, if any.
+    """
+
+    def __init__(self, message: str, best: Optional[np.ndarray]):
+        super().__init__(message)
+        self.best = best
+
+
 class SearchProblem(Protocol):
     dimension: int
     lbound: np.ndarray
@@ -59,7 +78,7 @@ class SearchProblem(Protocol):
 
 @dataclass
 class SolverSettings:
-    max_time: float = 120.0          # seconds per algorithm attempt
+    max_time: float = 120.0          # seconds per algorithm attempt, initialization included
     population_size: int = 100       # PyGMO population
     generations: int = 100           # PyGMO generations per evolution trial
     patience: int = 10               # trials without improvement before stopping
@@ -89,25 +108,100 @@ def availability(name: str) -> Optional[str]:
     return None
 
 
+def free_variables(problem: SearchProblem) -> np.ndarray:
+    """Positions of the variables with more than one alternative."""
+    return np.flatnonzero(np.asarray(problem.ubound) > np.asarray(problem.lbound))
+
+
+class _Attempt:
+    """The free variables of a problem, under one deadline per attempt.
+
+    Solvers see only the free variables; every candidate is expanded to the
+    full vector (fixed variables take their single value) before it is
+    evaluated. The best feasible full design evaluated is kept, so it
+    survives a timeout or an error.
+    """
+
+    def __init__(self, problem: SearchProblem, initial_x: np.ndarray, max_time: float):
+        self.problem = problem
+        self.max_time = max_time
+        self.deadline = perf_counter() + max_time
+        self.full = np.clip(np.asarray(initial_x), problem.lbound, problem.ubound).astype(np.int32)
+        self.free = free_variables(problem)
+        self.dimension = len(self.free)
+        self.lbound = np.asarray(problem.lbound)[self.free].astype(np.int32)
+        self.ubound = np.asarray(problem.ubound)[self.free].astype(np.int32)
+        self.initial = self.full[self.free].copy()
+        self.best_cost = math.inf
+        self.best_x: Optional[np.ndarray] = None
+
+    @property
+    def expired(self) -> bool:
+        return perf_counter() >= self.deadline
+
+    @property
+    def cancel_requested(self) -> bool:
+        return bool(self.problem.cancel_requested)
+
+    def expand(self, values: Any) -> np.ndarray:
+        x = self.full.copy()
+        if self.dimension:
+            x[self.free] = np.clip(np.rint(np.asarray(values, dtype=np.float64)),
+                                   self.lbound, self.ubound).astype(np.int32)
+        return x
+
+    def evaluate(self, values: Any) -> Evaluation:
+        if self.problem.cancel_requested:
+            raise Cancelled()
+        if self.expired:
+            raise _Timeout()
+        x = self.expand(values)
+        evaluation = self.problem.evaluate(x)
+        if evaluation.feasible and evaluation.cost < self.best_cost:
+            self.best_cost, self.best_x = evaluation.cost, x
+        return evaluation
+
+
 def run(name: str, problem: SearchProblem, initial_x: np.ndarray,
         settings: SolverSettings) -> Optional[np.ndarray]:
     """Run algorithm ``name`` seeded with ``initial_x``.
 
-    Returns the best feasible solution found, or ``None``.
+    Returns the best feasible full design found, or ``None``. Raises
+    :class:`Cancelled`, :class:`SolverUnavailable` or :class:`SolverFailed`.
     """
     reason = availability(name)
     if reason:
         raise SolverUnavailable(reason)
-    if name in SCIPY_ALGORITHMS:
-        return _run_scipy(name, problem, initial_x, settings)
-    return _run_pygmo(name, problem, initial_x, settings)
+    attempt = _Attempt(problem, initial_x, settings.max_time)
+    if attempt.dimension == 0:
+        logger.info("%s skipped: every pipe has a single alternative", name)
+        evaluation = problem.evaluate(attempt.full)
+        return attempt.full if evaluation.feasible else None
+    try:
+        attempt.evaluate(attempt.initial)  # the seed is kept even if time runs out at once
+        if name in SCIPY_ALGORITHMS:
+            _run_scipy(name, attempt)
+        else:
+            _run_pygmo(name, attempt, settings)
+    except _Timeout:
+        logger.warning("%s stopped: time limit of %gs reached", name, settings.max_time)
+    except Cancelled:
+        raise
+    except Exception as exc:
+        # PyGMO wraps exceptions raised inside fitness(); look at the state instead.
+        if problem.cancel_requested:
+            raise Cancelled() from exc
+        if attempt.expired:
+            logger.warning("%s stopped: time limit of %gs reached", name, settings.max_time)
+        else:
+            raise SolverFailed(f"{name} failed: {exc}", attempt.best_x) from exc
+    return attempt.best_x
 
 
 # ------------------------------------------------------------------------ SciPy
 
 
-def _run_scipy(name: str, problem: SearchProblem, initial_x: np.ndarray,
-               settings: SolverSettings) -> Optional[np.ndarray]:
+def _run_scipy(name: str, attempt: _Attempt) -> None:
     """Differential Evolution or Dual Annealing on rounded continuous variables.
 
     Infeasible candidates get a large penalty plus a term proportional to the
@@ -115,41 +209,27 @@ def _run_scipy(name: str, problem: SearchProblem, initial_x: np.ndarray,
     """
     from scipy.optimize import differential_evolution, dual_annealing
 
-    bounds = list(zip(problem.lbound.astype(float), problem.ubound.astype(float), strict=True))
-    start = perf_counter()
-    best: Dict[str, Any] = {"cost": np.inf, "x": None}
+    bounds = list(zip(attempt.lbound.astype(float), attempt.ubound.astype(float), strict=True))
 
     def objective(params: np.ndarray) -> float:
-        if perf_counter() - start > settings.max_time:
-            raise _Timeout()
-        x = np.clip(np.rint(params), problem.lbound, problem.ubound).astype(np.int32)
-        evaluation = problem.evaluate(x)
+        evaluation = attempt.evaluate(params)
         if evaluation.feasible:
-            if evaluation.cost < best["cost"]:
-                best["cost"], best["x"] = evaluation.cost, x.copy()
             return evaluation.cost
         if not evaluation.ok:
             return 2 * PENALTY_VALUE
         return PENALTY_VALUE + evaluation.max_deficit * DEFICIT_WEIGHT
 
-    try:
-        if name == "DE":
-            logger.info("*** DIFFERENTIAL EVOLUTION ***")
-            popsize = 15
-            size = popsize * problem.dimension
-            population = np.random.uniform(problem.lbound, problem.ubound, (size, problem.dimension))
-            population[0] = initial_x.astype(np.float64)
-            result = differential_evolution(objective, bounds, init=population, popsize=popsize)
-        else:
-            logger.info("*** DUAL ANNEALING ***")
-            result = dual_annealing(objective, bounds, x0=initial_x.astype(np.float64))
-        final = np.clip(np.rint(result.x), problem.lbound, problem.ubound).astype(np.int32)
-        evaluation = problem.evaluate(final)
-        if evaluation.feasible and evaluation.cost <= best["cost"]:
-            return final
-    except _Timeout:
-        logger.warning("%s stopped: time limit of %gs reached", name, settings.max_time)
-    return best["x"]
+    if name == "DE":
+        logger.info("*** DIFFERENTIAL EVOLUTION ***")
+        popsize = 15
+        size = popsize * attempt.dimension
+        population = np.random.uniform(attempt.lbound, attempt.ubound, (size, attempt.dimension))
+        population[0] = attempt.initial.astype(np.float64)
+        result = differential_evolution(objective, bounds, init=population, popsize=popsize)
+    else:
+        logger.info("*** DUAL ANNEALING ***")
+        result = dual_annealing(objective, bounds, x0=attempt.initial.astype(np.float64))
+    objective(result.x)
 
 
 # ------------------------------------------------------------------------ PyGMO
@@ -158,19 +238,18 @@ def _run_scipy(name: str, problem: SearchProblem, initial_x: np.ndarray,
 class _PyGMOProblem:
     """PyGMO user-defined problem: minimize [cost, maximum pressure deficit].
 
-    PyGMO deep-copies problems; the copy shares the evaluator on purpose so
-    that simulation counts and cancellation remain visible to PPNO.
+    PyGMO deep-copies problems; the copy shares the attempt on purpose so
+    that simulation counts, the deadline and cancellation remain visible.
     """
 
-    def __init__(self, problem: SearchProblem):
+    def __init__(self, problem: Any):
         self.problem = problem
 
     def __deepcopy__(self, memo: Dict[int, Any]) -> "_PyGMOProblem":
         return _PyGMOProblem(self.problem)
 
     def fitness(self, x: np.ndarray) -> List[float]:
-        indexes = np.clip(np.rint(x), self.problem.lbound, self.problem.ubound).astype(np.int32)
-        evaluation = self.problem.evaluate(indexes)
+        evaluation = self.problem.evaluate(x)
         deficit = evaluation.max_deficit if evaluation.ok else PENALTY_VALUE
         return [evaluation.cost, float(deficit)]
 
@@ -197,68 +276,32 @@ def _pygmo_algorithm(pg: Any, name: str, generations: int) -> Any:
     return pg.algorithm(factories[name]())
 
 
-def _run_pygmo(name: str, problem: SearchProblem, initial_x: np.ndarray,
-               settings: SolverSettings) -> Optional[np.ndarray]:
-    """Evolve a population and keep the cheapest individual with deficit <= 0.
-
-    The population is seeded with ``initial_x`` and a few light mutations of it.
-    """
+def _run_pygmo(name: str, attempt: _Attempt, settings: SolverSettings) -> None:
+    """Evolve a population seeded with the initial design and light mutations of it."""
     import pygmo as pg
 
     logger.info("*** %s OPTIMIZATION ***", ALGORITHM_LABELS[name])
     if settings.seed is not None:
         pg.set_global_rng_seed(settings.seed)
-    start = perf_counter()
     algorithm = _pygmo_algorithm(pg, name, settings.generations)
-    population = pg.population(pg.problem(_PyGMOProblem(problem)), size=settings.population_size)
-
-    best_cost = np.inf
-    best_x: Optional[np.ndarray] = None
-    population.set_x(0, initial_x.astype(float))
-    seed_fitness = population.get_f()[0]
-    if seed_fitness[1] <= 0:
-        best_cost, best_x = float(seed_fitness[0]), initial_x.copy()
-    n_change = max(1, int(problem.dimension * 0.05))
+    population = pg.population(pg.problem(_PyGMOProblem(attempt)), size=settings.population_size)
+    population.set_x(0, attempt.initial.astype(float))
+    n_change = max(1, int(attempt.dimension * 0.05))
     for i in range(1, min(10, settings.population_size)):
-        variant = initial_x.copy()
-        for idx in np.random.choice(problem.dimension, n_change, replace=False):
+        variant = attempt.initial.copy()
+        for idx in np.random.choice(attempt.dimension, n_change, replace=False):
             variant[idx] = np.clip(variant[idx] + np.random.randint(-1, 2),
-                                   problem.lbound[idx], problem.ubound[idx])
+                                   attempt.lbound[idx], attempt.ubound[idx])
         population.set_x(i, variant.astype(float))
 
-    trials = 0
     stale = 0
-    while True:
-        trials += 1
-        try:
-            population = algorithm.evolve(population)
-        except Exception as exc:
-            if problem.cancel_requested:
-                raise Cancelled() from exc
-            logger.error("%s evolution failed: %s", name, exc)
-            if trials >= settings.max_trials:
-                break
-            continue
-        fitness = population.get_f()
-        vectors = population.get_x()
-        feasible = [(f[0], x) for f, x in zip(fitness, vectors, strict=True) if f[1] <= 0]
-        if feasible:
-            cost, x = min(feasible, key=lambda item: item[0])
-            if cost < best_cost:
-                best_cost = float(cost)
-                best_x = np.rint(x).astype(np.int32)
-                stale = 0
-            else:
-                stale += 1
-        else:
-            stale += 1
-        if perf_counter() - start >= settings.max_time:
-            logger.warning("%s stopped: time limit of %gs reached", name, settings.max_time)
-            break
-        if trials >= settings.max_trials:
-            logger.warning("%s stopped: maximum trials reached", name)
-            break
+    for _ in range(settings.max_trials):
+        if attempt.expired:
+            raise _Timeout()
+        before = attempt.best_cost
+        population = algorithm.evolve(population)
+        stale = 0 if attempt.best_cost < before else stale + 1
         if stale >= settings.patience:
             logger.info("%s converged after %d trials without improvement", name, stale)
-            break
-    return best_x
+            return
+    logger.warning("%s stopped: maximum trials reached", name)
