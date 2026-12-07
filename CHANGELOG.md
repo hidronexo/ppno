@@ -1,3 +1,10 @@
+## v0.5.1 (2026-12-07)
+
+### Feat
+
+- **gui**: add a window icon
+- simplify the .pno project format
+
 ## v0.5.0 (2026-12-07)
 
 ### Feat
