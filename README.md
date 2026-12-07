@@ -276,7 +276,8 @@ expensive.
 
 ```ini
 [TITLE]
-Example
+Example network
+Minimum pressure 30 m at the demand nodes
 
 [INP]
 ./examples/HAN.inp
