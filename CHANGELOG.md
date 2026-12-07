@@ -1,3 +1,13 @@
+## v0.5.0 (2026-12-07)
+
+### Feat
+
+- adopt independent runtime services
+
+### Refactor
+
+- run the GUI against an independent engine CLI
+
 ## v0.4.1 (2026-11-12)
 
 ### Feat
