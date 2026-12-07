@@ -369,3 +369,77 @@ def test_previous_results_are_never_shown_as_current(editor, examples, monkeypat
         assert editor.cost_text.get() == "Optimización sin resultado", mode
         assert editor.messages[-1][0] == "showerror", mode
     assert first.is_file() and second.is_file()  # earlier runs stay as history
+
+
+# ------------------------------------------------------------ transactional editing
+
+
+def editor_state(editor):
+    return (editor.path, editor.source, editor.title_value, editor.inp_path, editor.catalog_path,
+            editor.dirty, editor._tree_values(editor.pipe_tree), editor._tree_values(editor.pressure_tree),
+            editor._tree_values(editor.catalog_tree))
+
+
+def test_failed_open_keeps_the_current_project(editor, examples):
+    assert editor.load(examples / "example_1.pno")
+    editor.title_box.insert("end", " edited")
+    editor.root.update()
+    before = editor_state(editor)
+    assert before[5] is True  # unsaved edit
+
+    broken = {
+        "missing_catalog.pno": "[INP]\nHAN.inp\n[PIPE_CATALOG]\nnone.pnc\n[PIPES]\n1 PVC\n[PRESSURES]\n2 30\n",
+        "missing_inp.pno": "[INP]\nnone.inp\n[PIPE_CATALOG]\nexample_1.pnc\n[PIPES]\n1 PVC\n[PRESSURES]\n2 30\n",
+        "malformed.pno": "this is not a project\n\x00\x01",
+        "bad_catalog.pno": "[INP]\nHAN.inp\n[PIPE_CATALOG]\nbad.pnc\n",
+        "bad_inp.pno": "[INP]\nbad.inp\n[PIPE_CATALOG]\nexample_1.pnc\n",
+    }
+    (examples / "bad.pnc").write_text("PVC 100 120\n", encoding="utf-8")
+    (examples / "bad.inp").write_text("[TITLE]\nno junctions\n", encoding="utf-8")
+    for name, text in broken.items():
+        (examples / name).write_text(text, encoding="utf-8")
+        count = len(editor.messages)
+        assert editor.load(examples / name) is False, name
+        assert editor.messages[count][0] == "showerror", name
+        assert editor_state(editor) == before, name
+
+
+def test_failed_save_as_keeps_path_and_changes(editor, examples, monkeypatch):
+    path = examples / "example_1.pno"
+    editor.load(path)
+    editor.mark_dirty()
+    before = editor_state(editor)
+    blocker = examples / "a file"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **kw: str(blocker / "copy.pno"))
+    assert editor.save_as() is False
+    assert editor.messages[-1][0] == "showerror"
+    assert editor_state(editor) == before and editor.path == path
+
+    target = examples / "copy.pno"
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **kw: str(target))
+    assert editor.save_as() is True
+    assert editor.path == target and not editor.dirty and target.is_file()
+
+
+def test_engine_start_failure_restores_the_editor(editor, examples, monkeypatch):
+    editor.load(examples / "example_2.pno")
+    editor.validate()
+    wait_engine(editor)
+    assert editor.validated_fingerprint is not None
+
+    def broken(*args, **kwargs):
+        raise OSError("cannot create process")
+
+    monkeypatch.setattr(gui, "EngineProcess", broken)
+    editor.optimize()
+    assert not editor.busy and editor.engine_mode is None
+    assert str(editor.run_button.cget("state")) == "normal"
+    assert str(editor.cancel_button.cget("state")) == "disabled"
+    assert str(editor.back_button.cget("state")) == "normal"
+    assert editor.messages[-1][1] == "No se pudo iniciar el motor"
+    editor.back_to_edit()
+    editor.mark_dirty()  # editing still invalidates the validation
+    assert editor.validated_fingerprint is None
+    editor.validate()
+    assert not editor.busy and editor.messages[-1][1] == "No se pudo iniciar el motor"

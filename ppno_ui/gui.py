@@ -739,12 +739,11 @@ class ProjectEditor:
 
     def _populate_network(
         self,
+        nodes: Sequence[str],
+        pipes: Sequence[str],
         selected_pipes: Optional[Dict[str, str]] = None,
         selected_pressures: Optional[Dict[str, str]] = None,
     ) -> None:
-        if self.inp_path is None:
-            return
-        nodes, pipes = network_ids(self.inp_path)
         selected_pipes = selected_pipes or {}
         selected_pressures = selected_pressures or {}
         groups = self.group_combo["values"]
@@ -760,12 +759,8 @@ class ProjectEditor:
                 "✓" if identifier in selected_pressures else "", identifier,
                 selected_pressures.get(identifier, "30.0")))
 
-    def _load_catalog(self) -> None:
+    def _show_catalog(self, rows: Sequence[Tuple[str, str, str, str]]) -> None:
         self._clear_tree(self.catalog_tree)
-        if self.catalog_path is None:
-            self.group_combo.configure(values=())
-            return
-        rows = catalog_rows(self.catalog_path)
         groups = list(dict.fromkeys(row[0] for row in rows))
         self.group_combo.configure(values=groups)
         if groups and self.bulk_group.get() not in groups:
@@ -854,27 +849,26 @@ class ProjectEditor:
             return
         path = Path(filename)
         try:
-            network_ids(path)
+            nodes, pipes = network_ids(path)
         except Exception as exc:
             messagebox.showerror("INP no válido", str(exc))
             return
         self.inp_path = path
         self.inp_text.set(str(path))
-        self._populate_network()
+        self._populate_network(nodes, pipes)
         self.mark_dirty()
 
     def choose_catalog(self) -> None:
         filename = filedialog.askopenfilename(filetypes=(("Catálogo PPNO", "*.pnc"), ("Todos", "*.*")))
         if not filename:
             return
-        old_path = self.catalog_path
-        self.catalog_path = Path(filename)
         try:
-            self._load_catalog()
+            rows = catalog_rows(Path(filename))
         except Exception as exc:
-            self.catalog_path = old_path
             messagebox.showerror("Catálogo no válido", str(exc))
             return
+        self.catalog_path = Path(filename)
+        self._show_catalog(rows)
         self.catalog_text.set(str(self.catalog_path))
         self.mark_dirty()
 
@@ -916,28 +910,37 @@ class ProjectEditor:
         if filename:
             self.load(Path(filename))
 
-    def load(self, path: Path) -> None:
+    def load(self, path: Path) -> bool:
+        """Open a project. Everything is read and checked before the editor
+        changes, so a failure leaves the current project as it was."""
         try:
             payload = project_payload(path)
-            self.path = Path(path)
-            self.source = str(payload["source"])
-            self._set_title_value(str(payload["title"]))
-            self.inp_path = payload["inp"]
-            self.catalog_path = payload["catalog"]
-            self.inp_text.set(str(self.inp_path) if self.inp_path else "No seleccionado")
-            self.catalog_text.set(str(self.catalog_path) if self.catalog_path else "No seleccionado")
-            for name, variable in self.algorithms.items():
-                variable.set(name in payload["algorithms"])
-            self._load_catalog()
-            self._populate_network(dict(payload["pipes"]), dict(payload["pressures"]))
+            if payload["inp"] is None or not Path(payload["inp"]).is_file():
+                raise ValueError(f"No se encuentra el modelo EPANET: {payload['inp'] or '[INP] vacío'}")
+            if payload["catalog"] is None or not Path(payload["catalog"]).is_file():
+                raise ValueError(f"No se encuentra el catálogo: {payload['catalog'] or '[PIPE_CATALOG] vacío'}")
+            rows = catalog_rows(payload["catalog"])
+            nodes, pipes = network_ids(payload["inp"])
         except Exception as exc:
             messagebox.showerror("No se pudo abrir el proyecto", str(exc))
-            return
+            return False
+        self.path = Path(path)
+        self.source = str(payload["source"])
+        self._set_title_value(str(payload["title"]))
+        self.inp_path = payload["inp"]
+        self.catalog_path = payload["catalog"]
+        self.inp_text.set(str(self.inp_path))
+        self.catalog_text.set(str(self.catalog_path))
+        for name, variable in self.algorithms.items():
+            variable.set(name in payload["algorithms"])
+        self._show_catalog(rows)
+        self._populate_network(nodes, pipes, dict(payload["pipes"]), dict(payload["pressures"]))
         self.dirty = False
         self.invalidate()
         self.back_to_edit()
         self.status.set(f"Proyecto cargado: {self.path}")
         self._update_title()
+        return True
 
     def _collect(self, destination: Path) -> str:
         if self.inp_path is None or not self.inp_path.exists():
@@ -972,12 +975,17 @@ class ProjectEditor:
     def save(self) -> bool:
         if self.path is None:
             return self.save_as()
+        return self._save_to(self.path)
+
+    def _save_to(self, path: Path) -> bool:
+        """Write the project to ``path``; only a successful write changes the editor state."""
         try:
-            content = self._collect(self.path)
-            save_text(self.path, content)
+            content = self._collect(path)
+            save_text(path, content)
         except Exception as exc:
             messagebox.showerror("No se pudo guardar", str(exc))
             return False
+        self.path = path
         self.source = content
         self.dirty = False
         self.invalidate()
@@ -989,8 +997,7 @@ class ProjectEditor:
         filename = filedialog.asksaveasfilename(defaultextension=".pno", filetypes=(("Proyecto PPNO", "*.pno"),))
         if not filename:
             return False
-        self.path = Path(filename)
-        return self.save()
+        return self._save_to(Path(filename))
 
     def _fingerprint(self) -> str:
         return file_fingerprint([self.path, self.catalog_path, self.inp_path])
@@ -1001,18 +1008,27 @@ class ProjectEditor:
     def busy(self) -> bool:
         return self.engine is not None
 
-    def _start_engine(self, mode: str, arguments: Sequence[str]) -> None:
+    def _start_engine(self, mode: str, arguments: Sequence[str]) -> bool:
         assert self.path is not None
         self.engine_mode = mode
         self.finished_event = None
         self.run_id = None
         try:
             self.engine = EngineProcess(engine_command(*arguments), self.events, cwd=self.path.parent)
-        except OSError as exc:
+        except Exception as exc:
             self.engine = None
+            self.engine_mode = None
+            self.progress_text.set("")
+            self.cancel_button.configure(state="disabled")
+            self.back_button.configure(state="normal")
+            self.run_button.configure(state="normal" if self.validated_fingerprint else "disabled")
+            if mode == "solve":
+                self.cost_text.set("Optimización sin resultado")
+            self.status.set("No se pudo iniciar el motor PPNO.")
             messagebox.showerror("No se pudo iniciar el motor", str(exc))
-            return
+            return False
         self.root.after(100, self._poll_events)
+        return True
 
     def validate(self) -> None:
         if self.busy:
@@ -1021,7 +1037,11 @@ class ProjectEditor:
             if not self.save():
                 return
         assert self.path is not None
-        self.run_dir = run_directory(self.path)
+        try:
+            self.run_dir = run_directory(self.path)
+        except OSError as exc:
+            messagebox.showerror("No se pudo preparar la validación", str(exc))
+            return
         self.validation_path = self.run_dir / "validation.json"
         self._fingerprint_before = self._fingerprint()
         self.status.set("Validando con el motor PPNO…")
