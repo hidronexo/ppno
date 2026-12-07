@@ -153,6 +153,10 @@ def test_usage_errors_and_json_safety():
     with pytest.raises(SystemExit) as info:
         cli.main(["solve"])
     assert info.value.code == cli.EXIT_USAGE
+    for option, value in (("--max-time", "-1"), ("--max-time", "inf"), ("--retries", "0")):
+        with pytest.raises(SystemExit) as info:
+            cli.main(["solve", "x.pno", option, value])
+        assert info.value.code == cli.EXIT_USAGE
     assert cli.json_safe({"a": math.inf, "b": [math.nan, 1.5]}) == {"a": None, "b": [None, 1.5]}
 
 
@@ -164,3 +168,16 @@ def test_engine_runs_without_tkinter(small_project, tmp_path):
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path)
     assert done.returncode == 0, done.stderr
+
+
+def test_failed_export_keeps_the_result(examples, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x", encoding="utf-8")
+    out = tmp_path / "r.json"
+    code = cli.main(["solve", str(examples / "example_1.pno"), "--output", str(out),
+                     "--export-scn", str(blocker / "scn"), "--retries", "1", "--max-time", "2",
+                     "--seed", "1"])
+    document = strict_load(out)
+    assert code == 0 and document["status"] == "success"
+    assert document["exports"] == []
+    assert any(item["code"] == "export_failed" for item in document["diagnostics"])

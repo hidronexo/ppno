@@ -1,8 +1,15 @@
 # PPNO - Pressurized Pipe Network Optimizer
 
-PPNO is a command-line optimizer for pressurized water distribution networks. It
-uses EPANET as the hydraulic simulator and searches for cost-effective pipe
-diameter assignments that satisfy minimum pressure constraints.
+PPNO optimizes pressurized water distribution networks. It uses EPANET as the
+hydraulic simulator and searches for the cheapest pipe diameter assignment that
+satisfies minimum pressure constraints.
+
+PPNO has two parts:
+
+- **Engine** (`ppno`): a command-line program that validates and solves a
+  project and writes JSON documents.
+- **Desktop interface** (`ppno_gui`): a Tk application to edit projects. It
+  runs the engine as a separate process and never imports it.
 
 The optimizer is built around a two-stage workflow:
 
@@ -14,39 +21,38 @@ The optimizer is built around a two-stage workflow:
 
 ## Features
 
-- EPANET-based pressure feasibility checks over all hydraulic time steps.
+- EPANET-based pressure feasibility checks over all hydraulic time steps, with
+  a final re-verification of the selected design.
 - Mandatory Unit Headloss heuristic for fast feasible design.
 - FLS-H local refinement with an evaluation cache.
 - Optional Stage 2 global search with SciPy and PyGMO algorithms.
-- Feasible-solution seeding for metaheuristics.
-- `.scn` result files for successful Stage 2 algorithms.
-- Semantic validation for missing entities, invalid pipe catalog entries, and option names.
-- Multi-encoding support for `.pno` files: UTF-8, UTF-16, CP1252, then Latin-1 fallback.
+- Validation with file, section and line for every problem, and SHA-256
+  fingerprints so a stale validation is never used to solve.
+- JSON Lines progress events and cooperative cancellation.
+- `.scn` scenario files for Stage 2 algorithms.
+- Multi-encoding `.pno` files: UTF-8, UTF-16 (with BOM), CP1252, then Latin-1.
 
 ## Installation
 
-Install from source:
+The recommended setup uses [Pixi](https://pixi.sh), which installs Python,
+NumPy, SciPy, PyGMO (from conda-forge) and entoolkit:
 
 ```bash
-pip install .
+pixi install
+pixi run ppno --help
 ```
 
-For development:
+Development tasks run in the `dev` environment:
 
 ```bash
-pip install -e ".[dev]"
+pixi run -e dev test
+pixi run -e dev lint
+pixi run -e dev typecheck
 ```
 
-PyGMO is required by the code. On Linux, the normal install command installs
-the full solver stack from PyPI: NumPy, SciPy, PyGMO, and entoolkit.
-
-On Windows, PyGMO is not currently distributed as a PyPI wheel. Install PyGMO
-in the Python environment first, typically with conda, then install PPNO:
-
-```bash
-conda install -c conda-forge pygmo
-pip install .
-```
+Without Pixi, install from source with `pip install .` (Python 3.11 or later).
+On Windows, PyGMO has no PyPI wheel: install it first with
+`conda install -c conda-forge pygmo`.
 
 ## Usage
 
@@ -56,7 +62,7 @@ JSON documents, progress events and exit codes).
 
 ```bash
 ppno validate path/to/problem.pno --output runs/001/validation.json
-ppno solve path/to/problem.pno --validation runs/001/validation.json      --output runs/001/results.json --progress jsonl
+ppno solve path/to/problem.pno --validation runs/001/validation.json \n    --output runs/001/results.json --progress jsonl
 ```
 
 `python -m ppno.cli` is equivalent to `ppno`. The short form
@@ -289,6 +295,36 @@ solution is polished again with FLS-H. Before reporting success, PPNO simulates
 the selected design again and checks every pressure constraint; a design whose
 simulation fails or does not converge is never considered feasible.
 
+## Desktop Interface
+
+`ppno_gui` prepares, validates and runs problems without editing the `.pno`
+file by hand. It saves the project and runs `python -m ppno.cli` with the
+interpreter of the installation, then reads the JSON documents and progress
+events the engine produces.
+
+```bash
+pixi run gui
+```
+
+Inside an installed environment use `ppno-gui [project.pno]` or
+`python -m ppno_gui.gui`.
+
+1. Create a project or open an existing `.pno` file.
+2. Select the EPANET `.inp` model and the `.pnc` pipe catalog.
+3. In the pipes tab, enable the pipes to optimize and assign their catalog
+   group. In the pressures tab, enable the control nodes and set the minimum
+   pressure. Several rows can be selected to apply values at once.
+4. Optionally choose Stage 2 algorithms. Stage 1 always runs.
+5. Validate: the interface saves the project and the engine validates it.
+   Errors show their file, line and section. Any edit, or an outside change to
+   the `.pno`, the INP or the catalog, requires a new validation.
+6. Optimize. The progress bar shows the stage, algorithm, simulations and best
+   cost; Cancel stops the engine cleanly. The solution tab shows the algorithm
+   summary, the selected diameters and the pressure verification.
+
+Every run is stored next to the project in `<project>_runs/<date-time>/`:
+`validation.json`, `results.json` and the `.scn` files.
+
 ## License and Citation
 
 Apache License 2.0
@@ -300,38 +336,3 @@ García Martínez, A. (2019-2026).
 PPNO: Pressurized Pipe Network Optimizer
 https://github.com/andresgciamtez/ppno
 ```
-
-## Interfaz gráfica
-
-PPNO incluye una interfaz nativa (`ppno_gui`) para preparar, validar y ejecutar
-problemas sin editar manualmente el fichero `.pno`. La interfaz no importa el
-motor: guarda el proyecto y ejecuta `python -m ppno.cli` como proceso
-independiente con el intérprete de la instalación, y lee los documentos JSON y
-los eventos de progreso que este produce.
-
-Con Pixi:
-
-```powershell
-pixi run gui
-```
-
-O, dentro del entorno instalado: `ppno-gui [proyecto.pno]` o
-`python -m ppno_gui.gui`.
-
-1. Cree un proyecto nuevo o abra un problema `.pno` existente.
-2. Seleccione el modelo EPANET `.inp` y el catálogo de tuberías `.pnc`.
-3. En **Tuberías**, active los conductos que se optimizarán y asigne su grupo de
-   catálogo. En **Presiones**, active los nudos de control y defina la presión
-   mínima. Se pueden seleccionar varias filas para aplicar valores en bloque.
-4. Marque, si procede, los algoritmos opcionales de la etapa 2. La etapa 1
-   (Unit Headloss y FLS-H) se ejecuta siempre.
-5. Pulse **Validar**: la interfaz guarda el proyecto y el motor lo valida. Los
-   errores se muestran con su archivo, línea y sección. Cualquier edición, o un
-   cambio externo del `.pno`, el INP o el catálogo, exige validar de nuevo.
-6. Pulse **Optimizar**. La barra muestra la etapa, el algoritmo, las
-   simulaciones y el mejor coste; **Cancelar** detiene el cálculo de forma
-   ordenada. La pestaña **Solución** muestra el resumen de algoritmos, los
-   diámetros seleccionados y la verificación de presiones.
-
-Cada ejecución se guarda en `<proyecto>_runs/<fecha-hora>/` junto al proyecto:
-`validation.json`, `results.json` y los `.scn` de las metaheurísticas.

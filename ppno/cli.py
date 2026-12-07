@@ -420,7 +420,13 @@ def command_solve(args: argparse.Namespace) -> int:
             exports = []
             for name, x in result.algorithm_solutions.items():
                 path = folder / f"{project.inp_path.stem}_result_{name}.scn"
-                write_scn(path, name, model.solution_rows(x))
+                try:
+                    write_scn(path, name, model.solution_rows(x))
+                except OSError as exc:  # an export failure must not discard the result
+                    logger.warning("Could not write %s: %s", path, exc)
+                    document["diagnostics"].append(Issue(
+                        "warning", "export_failed", f"Could not write {path}: {exc}", str(path)).to_dict())
+                    continue
                 exports.append({"type": "scn", "algorithm": name, "path": str(path)})
             document["exports"] = exports
     except Exception as exc:
@@ -454,6 +460,17 @@ class _Parser(argparse.ArgumentParser):
         self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
 
 
+def _positive(kind: Callable[[str], Any]) -> Callable[[str], Any]:
+    def convert(text: str) -> Any:
+        value = kind(text)
+        if not value > 0 or (isinstance(value, float) and not math.isfinite(value)):
+            raise argparse.ArgumentTypeError(f"must be a positive number: {text}")
+        return value
+
+    convert.__name__ = kind.__name__
+    return convert
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="ppno",
@@ -469,9 +486,9 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("project", help="PPNO project file (.pno)")
         sub.add_argument("--output", help="JSON document to write")
         sub.add_argument("--seed", type=int, default=None, help="random seed for reproducible runs")
-        sub.add_argument("--max-time", type=float, default=None,
+        sub.add_argument("--max-time", type=_positive(float), default=None,
                          help="time limit in seconds per metaheuristic attempt (default 120)")
-        sub.add_argument("--retries", type=int, default=None,
+        sub.add_argument("--retries", type=_positive(int), default=None,
                          help="attempts per metaheuristic (default 3)")
 
     validate = commands.add_parser("validate", help="check a project without optimizing")

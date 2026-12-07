@@ -178,3 +178,12 @@ after 15 seconds.
   the next cheapest candidate is tried.
 * The engine uses the legacy (global state) entoolkit API: one hydraulic model
   per process. Opening a second one raises an error.
+
+## Known limitations
+
+* entoolkit writes `entoolkit.log` in the current working directory when it is
+  imported, so the engine needs a writable working directory. The GUI runs it
+  from the project folder.
+* Time-limited metaheuristics are not reproducible across machines even with
+  `--seed`, because the number of evaluations depends on speed. Stage 1 is
+  deterministic.
