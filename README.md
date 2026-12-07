@@ -8,7 +8,7 @@ PPNO has two parts:
 
 - **Engine** (`ppno`): a command-line program that validates and solves a
   project and writes JSON documents.
-- **Desktop interface** (`ppno_gui`): a Tk application to edit projects. It
+- **Desktop interface** (`ppno_ui`): a Tk application to edit projects. It
   runs the engine as a separate process and never imports it.
 
 The optimizer is built around a two-stage workflow:
@@ -57,7 +57,7 @@ On Windows, PyGMO has no PyPI wheel: install it first with
 ## Usage
 
 PPNO has an engine with a command-line interface (`ppno`) and a desktop
-interface (`ppno_gui`) that runs the engine as a separate process. The GUI
+interface (`ppno_ui`) that runs the engine as a separate process. The GUI
 never imports the engine; they communicate only through arguments, JSON files
 and JSON Lines events (see [Engine Contract](#engine-contract)).
 
@@ -76,7 +76,7 @@ ppno solve    PROJECT.pno [--validation validation.json] [--output results.json]
                           [--summary] [--seed N] [--max-time S] [--retries N]
 python -m ppno.cli …      (same commands)
 ppno PROJECT.pno          (compatibility form of: ppno solve PROJECT.pno --summary)
-ppno-gui [PROJECT.pno]    (desktop interface)
+ppno-ui [PROJECT.pno]    (desktop interface)
 ```
 
 Global options: `--log-level debug|info|warning|error`, `--version`.
@@ -330,7 +330,7 @@ simulation fails or does not converge is never considered feasible.
 
 ## Desktop Interface
 
-`ppno_gui` prepares, validates and runs problems without editing the `.pno`
+`ppno_ui` prepares, validates and runs problems without editing the `.pno`
 file by hand. It saves the project and runs `python -m ppno.cli` with the
 interpreter of the installation, then reads the JSON documents and progress
 events the engine produces.
@@ -339,8 +339,8 @@ events the engine produces.
 pixi run gui
 ```
 
-Inside an installed environment use `ppno-gui [project.pno]` or
-`python -m ppno_gui.gui`.
+Inside an installed environment use `ppno-ui [project.pno]` or
+`python -m ppno_ui`.
 
 1. Create a project or open an existing `.pno` file.
 2. Select the EPANET `.inp` model and the `.pnc` pipe catalog.
@@ -468,7 +468,8 @@ after 15 seconds.
 ## Architecture
 
 ```text
-ppno_gui/
+ppno_ui/
+├── __main__.py      Entry point of python -m ppno_ui
 └── gui.py           Tk editor, light .pno/.pnc reader and writer, engine process client
 
 ppno/

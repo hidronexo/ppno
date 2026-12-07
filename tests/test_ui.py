@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from ppno_gui import gui
-from ppno_gui.gui import (
+from ppno_ui import gui
+from ppno_ui.gui import (
     catalog_rows,
     engine_command,
     network_ids,
@@ -146,9 +146,9 @@ def test_read_text_cp1252(tmp_path):
     assert read_text(path) == "name = Diseño\n"
 
 
-def test_gui_does_not_import_engine_dependencies():
+def test_ui_does_not_import_engine_dependencies():
     code = (
-        "import sys, ppno_gui.gui\n"
+        "import sys, ppno_ui.gui\n"
         "bad = [m for m in ('ppno', 'numpy', 'scipy', 'pygmo', 'entoolkit') if m in sys.modules]\n"
         "assert not bad, bad\n"
     )
@@ -266,3 +266,9 @@ def test_cancel_from_gui(editor, examples):
 def test_window_icon_is_set(editor):
     assert gui.ASSETS.joinpath("ppno-256.png").is_file()
     assert len(editor._icons) == 2 and editor._icons[0].width() == 256
+
+
+def test_package_runs_as_module():
+    import importlib.util
+
+    assert importlib.util.find_spec("ppno_ui.__main__") is not None

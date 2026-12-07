@@ -37,14 +37,14 @@ dev = ["pytest>=8.0"]
 ppno = "ppno.cli:main"
 
 [project.gui-scripts]
-ppno-gui = "ppno_gui.gui:main"
+ppno-ui = "ppno_ui.gui:main"
 
 [tool.setuptools]
-packages = ["ppno", "ppno_gui"]
+packages = ["ppno", "ppno_ui"]
 
 [tool.setuptools.package-data]
 ppno = ["examples/*.pno", "examples/*.pnc", "examples/*.inp"]
-ppno_gui = ["assets/*.png"]
+ppno_ui = ["assets/*.png"]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
@@ -72,11 +72,11 @@ entoolkit = { git = "https://github.com/hidronexo/entoolkit.git", rev = "d2404e6
 hidronexo-runtime = { git = "https://github.com/hidronexo/hidronexo_runtime.git", rev = "v0.1.0" }
 
 [tool.pixi.tasks]
-gui = "python -m ppno_gui.gui"
+gui = "python -m ppno_ui"
 ppno = "python -m ppno.cli"
 test = "pytest -q"
-lint = "ruff check ppno ppno_gui tests"
-typecheck = "mypy ppno ppno_gui"
+lint = "ruff check ppno ppno_ui tests"
+typecheck = "mypy ppno ppno_ui"
 release = "cz bump"
 
 [tool.commitizen]

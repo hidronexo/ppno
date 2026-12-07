@@ -26,7 +26,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from hidronexo_runtime import atomic_write_text, configure_logging, paths_for
 
-logger = logging.getLogger("ppno_gui")
+logger = logging.getLogger("ppno_ui")
 
 ALGORITHMS = ("DE", "DA", "NSGA2", "MOEAD", "MACO", "PSO")
 CONTRACT_MAJOR = "1"
@@ -1222,7 +1222,7 @@ class ProjectEditor:
 def main() -> None:
     """Start the PPNO GUI."""
     try:
-        configure_logging("ppno_gui", paths_for("ppno").ensure().logs)
+        configure_logging("ppno_ui", paths_for("ppno").ensure().logs)
     except OSError as exc:
         logger.warning("Persistent logging is unavailable: %s", exc)
     root = tk.Tk()
